@@ -1,0 +1,5 @@
+{
+  "name": "claude-usage-monitor",
+  "owner": { "name": "knot2006" },
+  "plugins": [{ "name": "usage-monitor", "source": "./" }]
+}

@@ -1,0 +1,40 @@
+export type Limit = { kind: string; percentUsed: number; resetsAt?: string }
+export type Usage = {
+  limits: Limit[]
+  contextPercent?: number
+  contextTokens?: number
+  window: number
+  usd?: number
+}
+// Per-request speed and session token totals, main loop only.
+export type Speed = {
+  lastTps?: number
+  lastTtftMs?: number
+  outTokens: number
+  timedOut: number // output tokens of the requests counted in streamMs
+  streamMs: number
+  input: number
+  cacheRead: number
+  cacheWrite: number
+}
+
+// Every request this session, subagents included, keyed by the model that answered.
+export type ModelStat = {
+  requests: number
+  input: number
+  output: number
+  timedOut: number
+  cacheRead: number
+  cacheWrite: number
+  streamMs: number
+}
+
+declare module 'claude-code' {
+  interface PluginState {
+    'usage-monitor': {
+      usage: Shaped<Usage | null>
+      speed: Shaped<Speed>
+      models: Shaped<Record<string, ModelStat>>
+    }
+  }
+}

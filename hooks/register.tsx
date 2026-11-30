@@ -1,0 +1,290 @@
+import { atom, read, update } from 'claude-code'
+import type {
+  EngineInterface,
+  Register,
+  RenderChildren,
+  SessionContextUsage,
+  SessionCost,
+  SessionRateLimit,
+} from 'claude-code'
+
+import type { ModelStat, Speed, Usage } from '../types'
+
+const PANE = 'usage-monitor'
+const usage = atom({ plugin: 'usage-monitor', key: 'usage' } as const, null, { shape: 'usage-1' })
+const ZERO: Speed = { outTokens: 0, timedOut: 0, streamMs: 0, input: 0, cacheRead: 0, cacheWrite: 0 }
+const speed = atom({ plugin: 'usage-monitor', key: 'speed' } as const, ZERO, { shape: 'speed-2' })
+const models = atom({ plugin: 'usage-monitor', key: 'models' } as const, {} as Record<string, ModelStat>, {
+  shape: 'models-2', // -2: drops the inflated speeds the -1 timing stored
+})
+const shortModel = (id: string) => id.replace(/^claude-/, '').replace(/-\d{8}$/, '')
+
+// Names as Claude's own "Plan usage limits" popover writes them.
+const NAMES: Record<string, string> = {
+  five_hour: '5-hour limit',
+  seven_day: 'Weekly · all models',
+  spend_limit: 'Spend limit',
+}
+const SHORT: Record<string, string> = { five_hour: '5h', seven_day: '7d' }
+
+export const bar = (pct: number, width = 20) => {
+  const full = Math.round((Math.min(100, Math.max(0, pct)) / 100) * width)
+  return '█'.repeat(full) + '░'.repeat(width - full)
+}
+
+export const until = (iso: string | undefined, now: number) => {
+  if (!iso) return ''
+  const mins = Math.max(0, Math.round((Date.parse(iso) - now) / 60000))
+  const d = Math.floor(mins / 1440)
+  const h = Math.floor((mins % 1440) / 60)
+  const m = mins % 60
+  return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`
+}
+
+// Limits show what is used, as Claude's own popover does.
+export const used = (pct: number) => `${Math.round(pct)}% used`
+
+// "Resets at 12:50 PM" today, "Resets Fri 7:00 AM" another day: the popover's wording, local time.
+export const resetsLabel = (iso: string, now: number) => {
+  const at = new Date(iso)
+  const time = at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  const isToday = at.toDateString() === new Date(now).toDateString()
+  return isToday ? `Resets at ${time}` : `Resets ${at.toLocaleDateString([], { weekday: 'short' })} ${time}`
+}
+const colorFor = (pct: number) => (pct >= 90 ? 'red' : pct >= 70 ? 'yellow' : 'green')
+const k = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : `${n}`)
+
+type Figures = { context: SessionContextUsage; rateLimits: SessionRateLimit[]; cost?: SessionCost }
+
+const store = async ($: EngineInterface, { context, rateLimits, cost }: Figures) => {
+  const u: Usage = {
+    limits: rateLimits.map(({ kind, percentUsed, resetsAt }) => ({ kind, percentUsed, resetsAt })),
+    contextPercent: context.percent,
+    contextTokens: context.tokens,
+    window: context.window,
+    usd: cost?.usd,
+  }
+  await update($, usage, () => u)
+}
+
+// A ring that fills in quarters, like the agy capsule's gauges; any use shows the first quarter.
+export const ring = (pct: number) => '○◔◑◕●'[Math.min(4, Math.ceil((Math.max(0, pct) / 100) * 4))]
+
+const toggle = async ($: EngineInterface) => {
+  if ((await $.ui.panes()).some(p => p.id === PANE)) {
+    await $.ui.close({ id: PANE })
+    return false
+  }
+  await $.ui.open({ id: PANE, title: 'Usage' })
+  return true
+}
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    await $.command.register({ name: 'usage-monitor', description: 'Show or hide the usage pane' })
+    $.ui.status(undefined) // clear the plain-text line an earlier version pinned
+    void $.ui.open({ id: PANE, title: 'Usage', placement: 'widget' })
+    await store($, await $.session.usage())
+    return next(e)
+  })
+
+  on('command.run', { command: 'usage-monitor' }, async $ => ({
+    text: (await toggle($)) ? 'Usage pane shown.' : 'Usage pane hidden.',
+  }))
+
+  // agy-style capsule above the prompt: state │ speed │ first token │ context │ 5h │ 7d │ ⋮
+  // One Button so a click anywhere toggles the pane (the status line only takes plain text).
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const u = await read($, usage)
+    if (!u || e.props.hasSurvey) return next(e)
+    const s = await read($, speed)
+    const { Button, Text } = $.ui.resolve(e)
+    const now = await $.clock.now()
+    const sep = <Text dimColor> │ </Text>
+    const parts: RenderChildren[] = [
+      e.props.isWorking ? <Text color="green">● working</Text> : <Text dimColor>○ idle</Text>,
+    ]
+    // Always drawn, "–" until a reply is timed, so the slot doesn't vanish after a reload.
+    parts.push(
+      sep,
+      s.lastTps === undefined ? <Text dimColor>– t/s</Text> : <Text color="green">{Math.round(s.lastTps)} t/s</Text>,
+      sep,
+      <Text dimColor={s.lastTtftMs === undefined}>
+        {s.lastTtftMs === undefined ? '–' : (s.lastTtftMs / 1000).toFixed(1)}s
+      </Text>,
+    )
+    if (u.contextPercent !== undefined) {
+      const c = u.contextPercent
+      parts.push(sep, <Text color={colorFor(c)}>{ring(c)} </Text>, <Text>ctx {Math.round(c)}%</Text>)
+    }
+    for (const l of u.limits.filter(l => SHORT[l.kind])) {
+      parts.push(
+        sep,
+        <Text color={colorFor(l.percentUsed)}>{ring(l.percentUsed)} </Text>,
+        <Text>{SHORT[l.kind]} </Text>,
+        <Text color={colorFor(l.percentUsed)}>{Math.round(l.percentUsed)}%</Text>,
+      )
+      if (l.resetsAt && l.kind === 'five_hour') parts.push(<Text dimColor> ↻{until(l.resetsAt, now)}</Text>)
+    }
+    parts.push(<Text dimColor>  ⋮</Text>)
+    return (
+      // No `label`: the desktop app draws a label in place of the children.
+      <Button key="usage" plain onPress={() => toggle($)}>
+        {parts}
+      </Button>
+    )
+  })
+
+  on('session.measure', async ($, e, next) => {
+    await store($, e)
+    return next(e)
+  })
+
+  // Time each model request: first chunk = TTFT; speed = output tokens over the whole request.
+  // Not first-chunk-to-end: output_tokens includes thinking that streams before any chunk we
+  // see, which made short visible tails read as 30,000 t/s.
+  // Per-model totals count every request; the Speed section is the main loop only.
+  on('turn.step', async function* ($, e, next) {
+    const start = await $.clock.now()
+    let first: number | undefined
+    const stream = next(e)
+    for await (const chunk of stream) {
+      if (first === undefined) first = await $.clock.now()
+      yield chunk
+    }
+    const r = await stream.result
+    const u = r.usage
+    if (u && first !== undefined) {
+      const total = (await $.clock.now()) - start
+      // Too short or too small to time honestly: count the tokens, not the time.
+      const ms = total >= 500 && u.output_tokens >= 20 ? total : 0
+      await update($, models, all => {
+        const m = all[u.model] ?? { requests: 0, input: 0, output: 0, timedOut: 0, cacheRead: 0, cacheWrite: 0, streamMs: 0 }
+        return {
+          ...all,
+          [u.model]: {
+            requests: m.requests + 1,
+            input: m.input + u.input_tokens,
+            output: m.output + u.output_tokens,
+            timedOut: m.timedOut + (ms > 0 ? u.output_tokens : 0),
+            cacheRead: m.cacheRead + u.cache_read_input_tokens,
+            cacheWrite: m.cacheWrite + u.cache_creation_input_tokens,
+            streamMs: m.streamMs + ms,
+          },
+        }
+      })
+      if (e.agentId) return r
+      await update($, speed, s => ({
+        lastTps: ms > 0 ? (u.output_tokens * 1000) / ms : s.lastTps,
+        timedOut: s.timedOut + (ms > 0 ? u.output_tokens : 0),
+        lastTtftMs: first - start,
+        outTokens: s.outTokens + u.output_tokens,
+        streamMs: s.streamMs + ms,
+        input: s.input + u.input_tokens,
+        cacheRead: s.cacheRead + u.cache_read_input_tokens,
+        cacheWrite: s.cacheWrite + u.cache_creation_input_tokens,
+      }))
+    }
+    return r
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const { Box, Text } = $.ui.resolve(e)
+    const u = await read($, usage)
+    const s = await read($, speed)
+    const now = await $.clock.now()
+
+    if (!u) return <Text dimColor>Waiting for the first reply…</Text>
+
+    // Minimized widget: one glanceable line per limit, no buttons (clicks may not reach it).
+    if (e.props.placement === 'widget') {
+      return (
+        <Box flexDirection="column">
+          {u.limits.length === 0 && <Text dimColor>Usage: waiting…</Text>}
+          {u.limits.map(l => (
+            <Text color={colorFor(l.percentUsed)}>
+              {SHORT[l.kind] ?? l.kind} {bar(l.percentUsed, 8)} {used(l.percentUsed)}
+            </Text>
+          ))}
+        </Box>
+      )
+    }
+
+    const byModel = Object.entries(await read($, models)).sort(([, a], [, b]) => b.output - a.output)
+    const allIn = s.input + s.cacheRead + s.cacheWrite
+    const avgTps = s.streamMs > 0 ? (s.timedOut * 1000) / s.streamMs : undefined
+
+    return (
+      <Box flexDirection="column">
+        {u.limits.length === 0 && (
+          <Text dimColor>No limit figures yet: they arrive with the next reply (subscription plans only).</Text>
+        )}
+        {u.limits.map(l => (
+          <Box flexDirection="column" marginBottom={1}>
+            <Text bold>{NAMES[l.kind] ?? l.kind}</Text>
+            {l.resetsAt && (
+              <Text dimColor>
+                {resetsLabel(l.resetsAt, now)} (in {until(l.resetsAt, now)})
+              </Text>
+            )}
+            <Text color={colorFor(l.percentUsed)}>{bar(l.percentUsed)}</Text>
+            <Text>{used(l.percentUsed)}</Text>
+          </Box>
+        ))}
+
+        <Box flexDirection="column" marginBottom={1}>
+          <Text bold>Context: {u.contextPercent === undefined ? '–' : `${Math.round(u.contextPercent)}%`}</Text>
+          {u.contextPercent !== undefined && (
+            <Text color={colorFor(u.contextPercent)}>{bar(u.contextPercent)}</Text>
+          )}
+          <Text dimColor>
+            {k(u.contextTokens ?? 0)} / {k(u.window)} tokens
+          </Text>
+        </Box>
+
+        <Box flexDirection="column" marginBottom={1}>
+          <Text bold>Speed</Text>
+          <Text dimColor>
+            Last: {s.lastTps === undefined ? '–' : `${s.lastTps.toFixed(1)} tok/s`}
+            {s.lastTtftMs === undefined ? '' : ` · first token ${(s.lastTtftMs / 1000).toFixed(1)}s`}
+          </Text>
+          <Text dimColor>Session avg: {avgTps === undefined ? '–' : `${avgTps.toFixed(1)} tok/s`}</Text>
+        </Box>
+
+        {byModel.length > 0 && (
+          <Box flexDirection="column" marginBottom={1}>
+            <Text bold>By model</Text>
+            {byModel.map(([id, m]) => {
+              const mIn = m.input + m.cacheRead + m.cacheWrite
+              const tps = m.streamMs > 0 ? `${((m.timedOut * 1000) / m.streamMs).toFixed(0)} tok/s` : '–'
+              return (
+                <Box flexDirection="column">
+                  <Text>
+                    {shortModel(id)} <Text dimColor>· {m.requests} req</Text>
+                  </Text>
+                  <Text dimColor>
+                    {'  '}in {k(mIn)} · out {k(m.output)} · cache {mIn ? Math.round((m.cacheRead / mIn) * 100) : 0}% ·{' '}
+                    {tps}
+                  </Text>
+                </Box>
+              )
+            })}
+          </Box>
+        )}
+
+        <Box flexDirection="column">
+          <Text bold>Session tokens</Text>
+          <Text dimColor>
+            In {k(allIn)} · out {k(s.outTokens)}
+          </Text>
+          {/* One decimal: a long chat re-reads nearly all of it from cache, and rounding said 100%. */}
+          <Text dimColor>Cache hit: {allIn ? `${((s.cacheRead / allIn) * 100).toFixed(1)}%` : '–'}</Text>
+          <Text dimColor>
+            {'  '}read {k(s.cacheRead)} · written {k(s.cacheWrite)} · uncached {k(s.input)}
+          </Text>
+          {u.usd !== undefined && <Text dimColor>Cost (API-price estimate): ${u.usd.toFixed(2)}</Text>}
+        </Box>
+      </Box>
+    )
+  })
+}

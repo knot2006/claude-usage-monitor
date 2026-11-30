@@ -1,0 +1,103 @@
+import { expect, test } from 'claude-code/testing'
+
+import { bar, resetsLabel, until, used } from './register'
+
+const PANE = {
+  plugin: 'usage-monitor',
+  component: 'Pane',
+  requestId: 'usage-monitor',
+  props: {
+    title: 'Usage',
+    isFocused: false,
+    bodyColumns: 40,
+    placement: 'dock',
+    scroll: { offset: 0, bodyRows: 30 },
+    view: {},
+  },
+} as const
+
+test('helpers', () => {
+  expect(bar(50, 10)).toBe('█████░░░░░')
+  expect(bar(150, 4)).toBe('████')
+  expect(until(new Date(2 * 3600e3 + 5 * 60e3).toISOString(), 0)).toBe('2h 5m')
+  expect(until(new Date(26 * 3600e3).toISOString(), 0)).toBe('1d 2h')
+  expect(used(11.4)).toBe('11% used')
+  const noon = new Date(2026, 0, 5, 12, 0).getTime()
+  expect(resetsLabel(new Date(2026, 0, 5, 12, 50).toISOString(), noon)).toMatch(/^Resets at 12:50/)
+  expect(resetsLabel(new Date(2026, 0, 9, 7, 0).toISOString(), noon)).toMatch(/^Resets \S+ 7:00/)
+})
+
+test('the pane shows limits and context on every surface', async ($, on) => {
+  on('command.register', () => ({ value: { command: 'usage-monitor' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.status', () => ({ value: undefined }))
+  let clock = 0
+  on('clock.now', () => ({ value: (clock += 1000) })) // each read is 1s later
+  on('session.usage', () => ({
+    value: {
+      startedAt: 0,
+      context: { window: 200000, tokens: 50000, percent: 25 },
+      rateLimits: [
+        { kind: 'five_hour', percentUsed: 42, resetsAt: '2099-01-01T00:00:00Z' },
+        { kind: 'seven_day', percentUsed: 7 },
+      ],
+      cost: { usd: 1.5 },
+    },
+  }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  let isOpen = true
+  const pane = { id: 'usage-monitor', title: 'Usage', isShown: true, isFocused: false, isPlaced: true }
+  on('ui.panes', () => ({ value: isOpen ? [pane] : [] }))
+  on('ui.close', () => {
+    isOpen = false
+    return { value: undefined }
+  })
+
+  on('turn.step', async function* (_, e) {
+    yield { kind: 'text', index: 0, text: 'hi' } as never
+    const usage = { model: e.model, input_tokens: 10, output_tokens: 100, cache_read_input_tokens: 90, cache_creation_input_tokens: 0 }
+    return { turnId: e.turnId, index: e.index, answer: 'hi', toolUses: [], stopReason: 'end_turn', usage } as never
+  })
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  for await (const _ of $.turn.step({ turnId: 't', index: 0, model: 'claude-opus-5-5', messageCount: 1 })) void _
+  for await (const _ of $.turn.step({ turnId: 't', index: 1, model: 'claude-haiku-5-5', messageCount: 1, agentId: 'a' })) void _
+
+  for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect((await ui.find({ type: 'Text', text: /5-hour/ }))?.text).toBe('5-hour limit')
+    expect((await ui.find({ type: 'Text', text: /Weekly/ }))?.text).toBe('Weekly · all models')
+    expect((await ui.find({ type: 'Text', text: /^42% used/ }))?.text).toBe('42% used')
+    expect((await ui.find({ type: 'Text', text: /^Resets/ }))?.text).toMatch(/^Resets .+\(in /)
+    expect((await ui.find({ type: 'Text', text: /^Context/ }))?.text).toBe('Context: 25%')
+    expect((await ui.find({ type: 'Text', text: /Cost/ }))?.text).toBe('Cost (API-price estimate): $1.50')
+    expect((await ui.find({ type: 'Text', text: /^opus-5-5/ }))?.text).toContain('1 req')
+    expect((await ui.find({ type: 'Text', text: /^haiku-5-5/ }))?.text).toContain('1 req')
+    expect((await ui.find({ type: 'Text', text: /cache 90%/ }))?.text).toContain('in 100 · out 100')
+    await ui.unmount()
+  }
+
+  const band = await $.ui.mount({
+    plugin: 'usage-monitor',
+    surface: 'desktop',
+    component: 'AbovePrompt',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 4, bodyColumns: 80 },
+  } as never)
+  const capsule = (await band.find({ type: 'Button' }))?.text
+  expect(capsule).toContain('○ idle')
+  const full = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await full.find({ type: 'Text', text: /^Cache hit/ }))?.text).toBe('Cache hit: 90.0%')
+  expect((await full.find({ type: 'Text', text: /read 90/ }))?.text).toContain('read 90 · written 0 · uncached 10')
+  await full.unmount()
+  expect(capsule).toContain('│ 50 t/s │') // 100 output tokens over a 2s request, not over the visible tail
+  expect(capsule).toContain('◑ 5h 42%')
+  expect(capsule).toContain('◔ 7d 7%')
+  expect(capsule).toContain('◔ ctx 25%')
+  await band.press({ key: 'usage' })
+  expect(isOpen).toBe(false)
+  await band.unmount()
+
+  const widget = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, placement: 'widget' } })
+  expect((await widget.find({ type: 'Text', text: /^5h/ }))?.text).toBe('5h ███░░░░░ 42% used')
+  await widget.unmount()
+})
