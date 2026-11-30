@@ -146,10 +146,14 @@ export const niceCeil = (n: number) => {
   return ([1, 2, 5, 10].find(f => f * p >= n) ?? 10) * p
 }
 // Cache hit over token buckets, one decimal; undefined with no input.
-export const hit = (rows: { input: number; cacheRead: number; cacheWrite: number }[]) => {
+export const hitPct = (rows: { input: number; cacheRead: number; cacheWrite: number }[]) => {
   const all = rows.reduce((n, r) => n + r.input + r.cacheRead + r.cacheWrite, 0)
   const read = rows.reduce((n, r) => n + r.cacheRead, 0)
-  return all ? `${((read / all) * 100).toFixed(1)}%` : undefined
+  return all ? (read / all) * 100 : undefined
+}
+export const hit = (rows: { input: number; cacheRead: number; cacheWrite: number }[]) => {
+  const p = hitPct(rows)
+  return p === undefined ? undefined : `${p.toFixed(1)}%`
 }
 
 const add = (a: DayStat | undefined, b: DayStat): DayStat => ({
@@ -202,7 +206,24 @@ export const resetsLabel = (iso: string, now: number, f: Fmt = fmt) => {
   const isToday = new Date(at).toDateString() === new Date(now).toDateString()
   return isToday ? `Resets at ${time}` : `Resets ${weekday(at, f)} ${time}`
 }
-const colorFor = (pct: number) => (pct >= 90 ? 'red' : pct >= 70 ? 'yellow' : 'green')
+// Color coding after usage-pulse's default theme (github.com/NoobyGains/usage-pulse; scheme only,
+// no code taken): usage green < 50, yellow < 80, red from 80; empty bar parts dim.
+export const colorFor = (pct: number) => (pct >= 80 ? 'red' : pct >= 50 ? 'yellow' : 'green')
+// Cache hit is the other way round, high is good: green from 70, yellow from 40, red below.
+export const cacheColor = (pct: number) => (pct >= 70 ? 'green' : pct >= 40 ? 'yellow' : 'red')
+// Pace arrow: % used against the share of the window gone by. Ahead by 20+ points ⇈, 5+ ↑,
+// behind by 20+ ⇊, 5+ ↓, else → (on track).
+export const paceArrow = (pct: number, resetsAt: string, kind: string, now: number) => {
+  const len = WINDOW_MS[kind]
+  if (!len) return undefined
+  const elapsedPct = ((now - (Date.parse(resetsAt) - len)) / len) * 100
+  const diff = pct - Math.min(100, Math.max(0, elapsedPct))
+  if (diff > 20) return { arrow: '⇈', color: '#ff5555' } // bright red
+  if (diff > 5) return { arrow: '↑', color: 'yellow' }
+  if (diff < -20) return { arrow: '⇊', color: '#55ff55' } // bright green
+  if (diff < -5) return { arrow: '↓', color: 'green' }
+  return { arrow: '→', color: undefined } // on track: dim
+}
 const k = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : `${n}`)
 
 type Figures = { context: SessionContextUsage; rateLimits: SessionRateLimit[]; cost?: SessionCost }
@@ -329,13 +350,15 @@ export const register: Register = on => {
       parts.push(
         sep,
         <Text color={colorFor(c)}>{ring(c)} </Text>,
-        <Text dimColor>ctx </Text>,
+        // usage-pulse's "⚠ Context" at 90%+: compaction is close.
+        c >= 90 ? <Text color={colorFor(c)}>⚠ ctx </Text> : <Text dimColor>ctx </Text>,
         <Text color={colorFor(c)} bold>
           {Math.round(c)}%
         </Text>,
       )
     }
     for (const l of u.limits.filter(l => SHORT[l.kind])) {
+      const arrow = l.resetsAt ? paceArrow(l.percentUsed, l.resetsAt, l.kind, now) : undefined
       parts.push(
         sep,
         <Text color={colorFor(l.percentUsed)}>{ring(l.percentUsed)} </Text>,
@@ -344,6 +367,11 @@ export const register: Register = on => {
           {Math.round(l.percentUsed)}%
         </Text>,
       )
+      if (arrow) {
+        parts.push(
+          arrow.color ? <Text color={arrow.color}> {arrow.arrow}</Text> : <Text dimColor> {arrow.arrow}</Text>,
+        )
+      }
       if (l.resetsAt && l.kind === 'five_hour') {
         parts.push(<Text dimColor> ↻ {until(l.resetsAt, now)}</Text>)
         const pace = burn(l.percentUsed, l.resetsAt, l.kind, now)
@@ -462,13 +490,26 @@ export const register: Register = on => {
     const pace = (pct: number, resetsAt: string, kind: string) => {
       const p = burn(pct, resetsAt, kind, now)
       if (!p) return null
+      const a = paceArrow(pct, resetsAt, kind, now)
+      const mark = a && (a.color ? <Text color={a.color}>{a.arrow} </Text> : <Text dimColor>{a.arrow} </Text>)
       return p.outAt ? (
-        <Text color="red">
-          Pace {p.perHour.toFixed(1)}%/h → runs out ~{clockTime(p.outAt)}
+        <Text>
+          {mark}
+          <Text color="red">
+            Pace {p.perHour.toFixed(1)}%/h · runs out ~{clockTime(p.outAt)}
+          </Text>
         </Text>
       ) : (
-        <Text dimColor>Pace {p.perHour.toFixed(1)}%/h → lasts until reset</Text>
+        <Text>
+          {mark}
+          <Text dimColor>Pace {p.perHour.toFixed(1)}%/h · lasts until reset</Text>
+        </Text>
       )
+    }
+    // Cache hit colored the usage-pulse way (high is good).
+    const cacheTag = (rows: { input: number; cacheRead: number; cacheWrite: number }[]) => {
+      const p = hitPct(rows)
+      return p === undefined ? <Text dimColor>–</Text> : <Text color={cacheColor(p)}>{p.toFixed(1)}%</Text>
     }
 
     // History: 7 local days from $.store plus what this session hasn't flushed yet.
@@ -546,7 +587,7 @@ export const register: Register = on => {
                     {shortModel(id)} <Text dimColor>· {m.requests} req</Text>
                   </Text>
                   <Text dimColor>
-                    {'  '}in {k(mIn)} · out {k(m.output)} · cache {hit([m]) ?? '–'} ·{' '}
+                    {'  '}in {k(mIn)} · out {k(m.output)} · cache {cacheTag([m])} ·{' '}
                     {tps}
                   </Text>
                 </Box>
@@ -561,7 +602,7 @@ export const register: Register = on => {
             In {k(allIn)} · out {k(s.outTokens)}
           </Text>
           {/* One decimal: a long chat re-reads nearly all of it from cache, and rounding said 100%. */}
-          <Text dimColor>Cache hit: {allIn ? `${((s.cacheRead / allIn) * 100).toFixed(1)}%` : '–'}</Text>
+          <Text dimColor>Cache hit: {cacheTag([s])}</Text>
           <Text dimColor>
             {'  '}read {k(s.cacheRead)} · written {k(s.cacheWrite)} · uncached {k(s.input)}
           </Text>
@@ -584,7 +625,6 @@ export const register: Register = on => {
             {last7.map((d, i) => {
               // Fixed-width label column: the desktop draws a proportional font, so spaces don't align.
               const full = d.pct ? Math.max(1, Math.round((d.pct / scale) * 10)) : 0
-              const dayHit = hit(Object.values(d.day))
               return (
                 <Box flexDirection="row">
                   <Box width={7}>
@@ -597,7 +637,7 @@ export const register: Register = on => {
                     <Text dimColor>{'░'.repeat(10 - full)}</Text>
                     {d.pct ? ` ${d.pct}%` : <Text dimColor> –</Text>}
                     {d.out > 0 && <Text dimColor> · {k(d.out)} out</Text>}
-                    {dayHit && <Text dimColor> · cache {dayHit}</Text>}
+                    {hitPct(Object.values(d.day)) !== undefined && <Text dimColor> · cache {cacheTag(Object.values(d.day))}</Text>}
                   </Text>
                 </Box>
               )
@@ -607,7 +647,7 @@ export const register: Register = on => {
               <Text dimColor>
                 {'  '}
                 {shortModel(id)}: {m.requests} req · in {k(m.input + m.cacheRead + m.cacheWrite)} · out {k(m.output)} · cache{' '}
-                {hit([m])}
+                {cacheTag([m])}
               </Text>
             ))}
           </Box>

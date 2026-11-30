@@ -10,6 +10,8 @@ A Claude Code mod that shows your plan usage and session stats, inspired by the 
 - **Active count**: `● N active` counts this chat while it works plus running subagents.
 - Refreshes every 15 s on its own, on top of updating after each reply and request.
 
+**Color coding** follows the default theme of [usage-pulse](https://github.com/NoobyGains/usage-pulse) (the scheme only; no code from it): usage, limits and context are green under 50%, yellow from 50%, red from 80%, with the empty part of bars dim; cache hit is green from 70%, yellow from 40%, red below; pace arrows compare % used with the share of the window gone by (⇈ 20+ points ahead, ↑ 5+, → on track, ↓ 5+ behind, ⇊ 20+ behind); context shows ⚠ from 90%.
+
 Limit figures come from Claude Code itself (subscription plans only); nothing is fetched and no login or token is needed. Speed is output tokens over the whole request, so it includes the wait for the first token. Session figures count from the start of the session; the 7-day history is kept by the mod across sessions.
 
 ## Install
