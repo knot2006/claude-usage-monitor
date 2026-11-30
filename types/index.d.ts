@@ -29,12 +29,18 @@ export type ModelStat = {
   streamMs: number
 }
 
+// One day of history in $.store ('days'), keyed by local date then model.
+export type DayStat = { requests: number; input: number; output: number; cacheRead: number; cacheWrite: number }
+export type Days = Record<string, Record<string, DayStat>>
+
 declare module 'claude-code' {
   interface PluginState {
     'usage-monitor': {
       usage: Shaped<Usage | null>
       speed: Shaped<Speed>
       models: Shaped<Record<string, ModelStat>>
+      tick: number // bumped by the refresh timer so countdowns redraw
+      agents: number // subagents running now
     }
   }
 }

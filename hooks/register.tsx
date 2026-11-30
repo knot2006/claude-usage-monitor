@@ -8,7 +8,7 @@ import type {
   SessionRateLimit,
 } from 'claude-code'
 
-import type { ModelStat, Speed, Usage } from '../types'
+import type { Days, DayStat, ModelStat, Speed, Usage } from '../types'
 
 const PANE = 'usage-monitor'
 const usage = atom({ plugin: 'usage-monitor', key: 'usage' } as const, null, { shape: 'usage-1' })
@@ -17,6 +17,65 @@ const speed = atom({ plugin: 'usage-monitor', key: 'speed' } as const, ZERO, { s
 const models = atom({ plugin: 'usage-monitor', key: 'models' } as const, {} as Record<string, ModelStat>, {
   shape: 'models-2', // -2: drops the inflated speeds the -1 timing stored
 })
+const tick = atom({ plugin: 'usage-monitor', key: 'tick' } as const, 0)
+const agents = atom({ plugin: 'usage-monitor', key: 'agents' } as const, 0)
+const REFRESH_MS = 15_000
+const WINDOW_MS: Record<string, number> = { five_hour: 5 * 3600e3, seven_day: 7 * 86400e3 }
+
+// Pace over the current window so far: % used / hours since the window opened (resetsAt - length).
+// shortcut: window average, not recent pace; a burst after a quiet start reads low. Upgrade: keep samples.
+export const burn = (pct: number, resetsAt: string, kind: string, now: number) => {
+  const len = WINDOW_MS[kind]
+  if (!len) return undefined
+  const end = Date.parse(resetsAt)
+  const elapsed = now - (end - len)
+  if (elapsed < 10 * 60e3 || pct <= 0) return undefined // too early to call a pace
+  const perHour = pct / (elapsed / 3600e3)
+  const outAt = now + ((100 - pct) / perHour) * 3600e3
+  return { perHour, outAt: outAt < end ? outAt : undefined }
+}
+const clockTime = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+
+export const dayKey = (ms: number) => {
+  const d = new Date(ms)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+const SPARK = '▁▂▃▄▅▆▇█'
+export const spark = (values: number[]) => {
+  const max = Math.max(...values, 1)
+  return values.map(v => (v ? SPARK[Math.min(7, Math.floor((v / max) * 7.999))] : '·')).join('')
+}
+// Requests not yet written to $.store; flushed by the timer so writes are serial in this session.
+// shortcut: two sessions flushing at once can drop one's batch; upgrade with a per-session key.
+let pending: Record<string, DayStat> = {}
+const flush = async ($: EngineInterface, now: number) => {
+  if (!Object.keys(pending).length) return
+  const batch = pending
+  pending = {}
+  const key = dayKey(now)
+  const days = ((await $.store.get('days')) ?? {}) as Days
+  const day = (days[key] ??= {})
+  for (const [m, b] of Object.entries(batch)) day[m] = add(day[m], b)
+  for (const k of Object.keys(days).sort().slice(0, -30)) delete days[k] // keep 30 days
+  await $.store.set('days', days)
+}
+
+const add = (a: DayStat | undefined, b: DayStat): DayStat => ({
+  requests: (a?.requests ?? 0) + b.requests,
+  input: (a?.input ?? 0) + b.input,
+  output: (a?.output ?? 0) + b.output,
+  cacheRead: (a?.cacheRead ?? 0) + b.cacheRead,
+  cacheWrite: (a?.cacheWrite ?? 0) + b.cacheWrite,
+})
+
+const refresh = async ($: EngineInterface) => {
+  await store($, await $.session.usage())
+  const running = (await $.agent.list()).filter(a => a.taskStatus === 'running').length
+  await update($, agents, () => running)
+  await flush($, await $.clock.now())
+  await update($, tick, n => n + 1)
+}
+
 const shortModel = (id: string) => id.replace(/^claude-/, '').replace(/-\d{8}$/, '')
 
 // Names as Claude's own "Plan usage limits" popover writes them.
@@ -85,6 +144,8 @@ export const register: Register = on => {
     $.ui.status(undefined) // clear the plain-text line an earlier version pinned
     void $.ui.open({ id: PANE, title: 'Usage', placement: 'widget' })
     await store($, await $.session.usage())
+    // agy polls every 6.5s idle; 15s is enough for countdowns, pace and the active count.
+    $.clock.every(REFRESH_MS, () => void refresh($).catch(() => {}))
     return next(e)
   })
 
@@ -99,10 +160,13 @@ export const register: Register = on => {
     if (!u || e.props.hasSurvey) return next(e)
     const s = await read($, speed)
     const { Button, Text } = $.ui.resolve(e)
+    await read($, tick)
     const now = await $.clock.now()
     const sep = <Text dimColor> │ </Text>
+    // agy's "● N active": this chat while it works, plus running subagents.
+    const active = (e.props.isWorking ? 1 : 0) + (await read($, agents))
     const parts: RenderChildren[] = [
-      e.props.isWorking ? <Text color="green">● working</Text> : <Text dimColor>○ idle</Text>,
+      active ? <Text color="green">● {active} active</Text> : <Text dimColor>○ idle</Text>,
     ]
     // Always drawn, "–" until a reply is timed, so the slot doesn't vanish after a reload.
     parts.push(
@@ -124,7 +188,11 @@ export const register: Register = on => {
         <Text>{SHORT[l.kind]} </Text>,
         <Text color={colorFor(l.percentUsed)}>{Math.round(l.percentUsed)}%</Text>,
       )
-      if (l.resetsAt && l.kind === 'five_hour') parts.push(<Text dimColor> ↻{until(l.resetsAt, now)}</Text>)
+      if (l.resetsAt && l.kind === 'five_hour') {
+        parts.push(<Text dimColor> ↻{until(l.resetsAt, now)}</Text>)
+        const pace = burn(l.percentUsed, l.resetsAt, l.kind, now)
+        if (pace?.outAt) parts.push(<Text color="red"> ⚠ out {clockTime(pace.outAt)}</Text>)
+      }
     }
     parts.push(<Text dimColor>  ⋮</Text>)
     return (
@@ -158,6 +226,12 @@ export const register: Register = on => {
       const total = (await $.clock.now()) - start
       // Too short or too small to time honestly: count the tokens, not the time.
       const ms = total >= 500 && u.output_tokens >= 20 ? total : 0
+      const b = (pending[u.model] ??= { requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 })
+      b.requests += 1
+      b.input += u.input_tokens
+      b.output += u.output_tokens
+      b.cacheRead += u.cache_read_input_tokens
+      b.cacheWrite += u.cache_creation_input_tokens
       await update($, models, all => {
         const m = all[u.model] ?? { requests: 0, input: 0, output: 0, timedOut: 0, cacheRead: 0, cacheWrite: 0, streamMs: 0 }
         return {
@@ -192,6 +266,7 @@ export const register: Register = on => {
     const { Box, Text } = $.ui.resolve(e)
     const u = await read($, usage)
     const s = await read($, speed)
+    await read($, tick)
     const now = await $.clock.now()
 
     if (!u) return <Text dimColor>Waiting for the first reply…</Text>
@@ -209,6 +284,30 @@ export const register: Register = on => {
         </Box>
       )
     }
+
+    const pace = (pct: number, resetsAt: string, kind: string) => {
+      const p = burn(pct, resetsAt, kind, now)
+      if (!p) return null
+      return p.outAt ? (
+        <Text color="red">
+          Pace {p.perHour.toFixed(1)}%/h → runs out ~{clockTime(p.outAt)}
+        </Text>
+      ) : (
+        <Text dimColor>Pace {p.perHour.toFixed(1)}%/h → lasts until reset</Text>
+      )
+    }
+
+    // History: 7 local days from $.store plus what this session hasn't flushed yet.
+    const days = ((await $.store.get('days')) ?? {}) as Days
+    const keys = Array.from({ length: 7 }, (_, i) => dayKey(now - (6 - i) * 86400e3))
+    const last7 = keys.map(key => {
+      const day = { ...(days[key] ?? {}) }
+      if (key === keys[6]) for (const [m, b] of Object.entries(pending)) day[m] = add(day[m], b)
+      return { key, day, out: Object.values(day).reduce((n, d) => n + d.output, 0) }
+    })
+    const week: Record<string, DayStat> = {}
+    for (const { day } of last7) for (const [m, d] of Object.entries(day)) week[m] = add(week[m], d)
+    const weekModels = Object.entries(week).sort(([, a], [, b]) => b.output - a.output)
 
     const byModel = Object.entries(await read($, models)).sort(([, a], [, b]) => b.output - a.output)
     const allIn = s.input + s.cacheRead + s.cacheWrite
@@ -229,6 +328,7 @@ export const register: Register = on => {
             )}
             <Text color={colorFor(l.percentUsed)}>{bar(l.percentUsed)}</Text>
             <Text>{used(l.percentUsed)}</Text>
+            {l.resetsAt && pace(l.percentUsed, l.resetsAt, l.kind)}
           </Box>
         ))}
 
@@ -269,6 +369,22 @@ export const register: Register = on => {
                 </Box>
               )
             })}
+          </Box>
+        )}
+
+        {last7.some(d => d.out) && (
+          <Box flexDirection="column" marginBottom={1}>
+            <Text bold>Last 7 days</Text>
+            <Text>
+              <Text color="green">{spark(last7.map(d => d.out))}</Text>
+              <Text dimColor> output/day · today {k(last7[6]?.out ?? 0)}</Text>
+            </Text>
+            {weekModels.map(([id, m]) => (
+              <Text dimColor>
+                {'  '}
+                {shortModel(id)}: {m.requests} req · in {k(m.input + m.cacheRead + m.cacheWrite)} · out {k(m.output)}
+              </Text>
+            ))}
           </Box>
         )}
 

@@ -5,8 +5,12 @@ A Claude Code mod that shows your plan usage and session stats, inspired by the 
 - **Capsule above the prompt**: working/idle, last reply's tokens/sec and time to first token, context fill, 5-hour and weekly limit used with a reset countdown. Click it to show or hide the pane.
 - **Usage pane** (starts as a small widget in the desktop app): limits laid out like Claude's "Plan usage limits" popover, context window, speed, a per-model breakdown (requests, tokens, cache hit, speed; subagents included) and session tokens with cache read/write split and an API-price cost estimate.
 - `/usage-monitor` shows or hides the pane.
+- **Pace**: average burn rate of each limit window so far; the capsule warns `⚠ out 3:40 PM` when you'd run out before the reset.
+- **Last 7 days**: output per day as a sparkline and per-model totals, kept across sessions (30 days stored).
+- **Active count**: `● N active` counts this chat while it works plus running subagents.
+- Refreshes every 15 s on its own, on top of updating after each reply and request.
 
-Limit figures come from Claude Code itself (subscription plans only); nothing is fetched and no login or token is needed. Speed is output tokens over the whole request, so it includes the wait for the first token. Figures count from the start of the session; there is no history across sessions.
+Limit figures come from Claude Code itself (subscription plans only); nothing is fetched and no login or token is needed. Speed is output tokens over the whole request, so it includes the wait for the first token. Session figures count from the start of the session; the 7-day history is kept by the mod across sessions.
 
 ## Install
 

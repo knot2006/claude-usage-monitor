@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { bar, resetsLabel, until, used } from './register'
+import { bar, burn, dayKey, resetsLabel, spark, until, used } from './register'
 
 const PANE = {
   plugin: 'usage-monitor',
@@ -22,6 +22,13 @@ test('helpers', () => {
   expect(until(new Date(2 * 3600e3 + 5 * 60e3).toISOString(), 0)).toBe('2h 5m')
   expect(until(new Date(26 * 3600e3).toISOString(), 0)).toBe('1d 2h')
   expect(used(11.4)).toBe('11% used')
+  const t0 = Date.UTC(2026, 0, 5, 12)
+  const in2h30 = new Date(t0 + 2.5 * 3600e3).toISOString() // 5h window opened 2.5h ago
+  expect(burn(50, in2h30, 'five_hour', t0)).toEqual({ perHour: 20, outAt: undefined }) // lasts exactly to reset
+  expect(burn(60, in2h30, 'five_hour', t0)?.outAt).toBe(t0 + (40 / 24) * 3600e3) // 24%/h, 40% left
+  expect(burn(5, new Date(t0 + 4.95 * 3600e3).toISOString(), 'five_hour', t0)).toBeUndefined() // 3 min in
+  expect(spark([0, 1, 8])).toBe('·▁█')
+  expect(dayKey(new Date(2026, 0, 5, 23, 59).getTime())).toBe('2026-01-05')
   const noon = new Date(2026, 0, 5, 12, 0).getTime()
   expect(resetsLabel(new Date(2026, 0, 5, 12, 50).toISOString(), noon)).toMatch(/^Resets at 12:50/)
   expect(resetsLabel(new Date(2026, 0, 9, 7, 0).toISOString(), noon)).toMatch(/^Resets \S+ 7:00/)
@@ -45,6 +52,11 @@ test('the pane shows limits and context on every surface', async ($, on) => {
     },
   }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  const saved: Record<string, unknown> = {}
+  on('store.get', (_, e) => ({ value: saved[e.key] }))
+  on('store.set', (_, e) => ((saved[e.key] = e.value), { value: undefined }))
+  on('clock.every', () => ({ value: undefined }) as never)
+  on('agent.list', () => ({ value: [] }))
   let isOpen = true
   const pane = { id: 'usage-monitor', title: 'Usage', isShown: true, isFocused: false, isPlaced: true }
   on('ui.panes', () => ({ value: isOpen ? [pane] : [] }))
@@ -88,11 +100,23 @@ test('the pane shows limits and context on every surface', async ($, on) => {
   const full = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect((await full.find({ type: 'Text', text: /^Cache hit/ }))?.text).toBe('Cache hit: 90.0%')
   expect((await full.find({ type: 'Text', text: /read 90/ }))?.text).toContain('read 90 · written 0 · uncached 10')
+  expect((await full.find({ type: 'Text', text: /^Last 7 days/ }))?.text).toBe('Last 7 days')
+  expect((await full.find({ type: 'Text', text: /opus-5-5: / }))?.text).toContain('opus-5-5: 1 req · in 100 · out 100')
   await full.unmount()
-  expect(capsule).toContain('│ 50 t/s │') // 100 output tokens over a 2s request, not over the visible tail
+  // 100 output tokens over the whole request (2-3 clock reads of 1s), not over the visible tail.
+  const tps = Number(/│ (\d+) t\/s │ 1\.0s/.exec(capsule ?? '')?.[1])
+  expect(tps >= 25 && tps <= 50).toBe(true)
   expect(capsule).toContain('◑ 5h 42%')
   expect(capsule).toContain('◔ 7d 7%')
   expect(capsule).toContain('◔ ctx 25%')
+  const busy = await $.ui.mount({
+    plugin: 'usage-monitor',
+    surface: 'desktop',
+    component: 'AbovePrompt',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: true, maxRows: 4, bodyColumns: 80 },
+  } as never)
+  expect((await busy.find({ type: 'Button' }))?.text).toContain('● 1 active')
+  await busy.unmount()
   await band.press({ key: 'usage' })
   expect(isOpen).toBe(false)
   await band.unmount()
