@@ -40,11 +40,6 @@ export const dayKey = (ms: number) => {
   const d = new Date(ms)
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
-const SPARK = '▁▂▃▄▅▆▇█'
-export const spark = (values: number[]) => {
-  const max = Math.max(...values, 1)
-  return values.map(v => (v ? SPARK[Math.min(7, Math.floor((v / max) * 7.999))] : '·')).join('')
-}
 // Requests not yet written to $.store; flushed by the timer so writes are serial in this session.
 // shortcut: two sessions flushing at once can drop one's batch; upgrade with a per-session key.
 let pending: Record<string, DayStat> = {}
@@ -305,6 +300,7 @@ export const register: Register = on => {
       if (key === keys[6]) for (const [m, b] of Object.entries(pending)) day[m] = add(day[m], b)
       return { key, day, out: Object.values(day).reduce((n, d) => n + d.output, 0) }
     })
+    const maxOut = Math.max(1, ...last7.map(d => d.out))
     const week: Record<string, DayStat> = {}
     for (const { day } of last7) for (const [m, d] of Object.entries(day)) week[m] = add(week[m], d)
     const weekModels = Object.entries(week).sort(([, a], [, b]) => b.output - a.output)
@@ -375,10 +371,15 @@ export const register: Register = on => {
         {last7.some(d => d.out) && (
           <Box flexDirection="column" marginBottom={1}>
             <Text bold>Last 7 days</Text>
-            <Text>
-              <Text color="green">{spark(last7.map(d => d.out))}</Text>
-              <Text dimColor> output/day · today {k(last7[6]?.out ?? 0)}</Text>
-            </Text>
+            <Text dimColor>Output tokens per day</Text>
+            {last7.map((d, i) => (
+              <Text>
+                <Text dimColor>{i === 6 ? 'Today' : new Date(now - (6 - i) * 86400e3).toLocaleDateString([], { weekday: 'short' })}</Text>
+                {'  '}
+                <Text color="green">{bar((d.out / maxOut) * 100, 10)}</Text> {d.out ? k(d.out) : <Text dimColor>–</Text>}
+              </Text>
+            ))}
+            <Text dimColor>Week by model:</Text>
             {weekModels.map(([id, m]) => (
               <Text dimColor>
                 {'  '}

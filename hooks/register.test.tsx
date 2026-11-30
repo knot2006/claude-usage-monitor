@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { bar, burn, dayKey, resetsLabel, spark, until, used } from './register'
+import { bar, burn, dayKey, resetsLabel, until, used } from './register'
 
 const PANE = {
   plugin: 'usage-monitor',
@@ -27,7 +27,6 @@ test('helpers', () => {
   expect(burn(50, in2h30, 'five_hour', t0)).toEqual({ perHour: 20, outAt: undefined }) // lasts exactly to reset
   expect(burn(60, in2h30, 'five_hour', t0)?.outAt).toBe(t0 + (40 / 24) * 3600e3) // 24%/h, 40% left
   expect(burn(5, new Date(t0 + 4.95 * 3600e3).toISOString(), 'five_hour', t0)).toBeUndefined() // 3 min in
-  expect(spark([0, 1, 8])).toBe('·▁█')
   expect(dayKey(new Date(2026, 0, 5, 23, 59).getTime())).toBe('2026-01-05')
   const noon = new Date(2026, 0, 5, 12, 0).getTime()
   expect(resetsLabel(new Date(2026, 0, 5, 12, 50).toISOString(), noon)).toMatch(/^Resets at 12:50/)
@@ -101,6 +100,7 @@ test('the pane shows limits and context on every surface', async ($, on) => {
   expect((await full.find({ type: 'Text', text: /^Cache hit/ }))?.text).toBe('Cache hit: 90.0%')
   expect((await full.find({ type: 'Text', text: /read 90/ }))?.text).toContain('read 90 · written 0 · uncached 10')
   expect((await full.find({ type: 'Text', text: /^Last 7 days/ }))?.text).toBe('Last 7 days')
+  expect((await full.find({ type: 'Text', text: /^Today/ }))?.text).toBe('Today  ██████████ 200') // opus + haiku, 100 each
   expect((await full.find({ type: 'Text', text: /opus-5-5: / }))?.text).toContain('opus-5-5: 1 req · in 100 · out 100')
   await full.unmount()
   // 100 output tokens over the whole request (2-3 clock reads of 1s), not over the visible tail.

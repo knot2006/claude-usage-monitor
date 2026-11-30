@@ -6,7 +6,7 @@ A Claude Code mod that shows your plan usage and session stats, inspired by the 
 - **Usage pane** (starts as a small widget in the desktop app): limits laid out like Claude's "Plan usage limits" popover, context window, speed, a per-model breakdown (requests, tokens, cache hit, speed; subagents included) and session tokens with cache read/write split and an API-price cost estimate.
 - `/usage-monitor` shows or hides the pane.
 - **Pace**: average burn rate of each limit window so far; the capsule warns `⚠ out 3:40 PM` when you'd run out before the reset.
-- **Last 7 days**: output per day as a sparkline and per-model totals, kept across sessions (30 days stored).
+- **Last 7 days**: a labeled bar per day of output tokens and per-model totals for the week, kept across sessions (30 days stored).
 - **Active count**: `● N active` counts this chat while it works plus running subagents.
 - Refreshes every 15 s on its own, on top of updating after each reply and request.
 
