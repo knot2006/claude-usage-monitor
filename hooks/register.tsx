@@ -368,8 +368,21 @@ export const register: Register = on => {
           </Box>
         )}
 
+        <Box flexDirection="column" marginBottom={1}>
+          <Text bold>Session tokens</Text>
+          <Text dimColor>
+            In {k(allIn)} · out {k(s.outTokens)}
+          </Text>
+          {/* One decimal: a long chat re-reads nearly all of it from cache, and rounding said 100%. */}
+          <Text dimColor>Cache hit: {allIn ? `${((s.cacheRead / allIn) * 100).toFixed(1)}%` : '–'}</Text>
+          <Text dimColor>
+            {'  '}read {k(s.cacheRead)} · written {k(s.cacheWrite)} · uncached {k(s.input)}
+          </Text>
+          {u.usd !== undefined && <Text dimColor>Cost (API-price estimate): ${u.usd.toFixed(2)}</Text>}
+        </Box>
+
         {last7.some(d => d.out) && (
-          <Box flexDirection="column" marginBottom={1}>
+          <Box flexDirection="column">
             <Text bold>Last 7 days</Text>
             <Text dimColor>Output tokens per day</Text>
             {last7.map((d, i) => {
@@ -402,19 +415,6 @@ export const register: Register = on => {
             ))}
           </Box>
         )}
-
-        <Box flexDirection="column">
-          <Text bold>Session tokens</Text>
-          <Text dimColor>
-            In {k(allIn)} · out {k(s.outTokens)}
-          </Text>
-          {/* One decimal: a long chat re-reads nearly all of it from cache, and rounding said 100%. */}
-          <Text dimColor>Cache hit: {allIn ? `${((s.cacheRead / allIn) * 100).toFixed(1)}%` : '–'}</Text>
-          <Text dimColor>
-            {'  '}read {k(s.cacheRead)} · written {k(s.cacheWrite)} · uncached {k(s.input)}
-          </Text>
-          {u.usd !== undefined && <Text dimColor>Cost (API-price estimate): ${u.usd.toFixed(2)}</Text>}
-        </Box>
       </Box>
     )
   })
