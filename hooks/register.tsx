@@ -285,8 +285,8 @@ export const register: Register = on => {
     text: (await toggle($)) ? 'Usage pane shown.' : 'Usage pane hidden.',
   }))
 
-  // agy-style capsule above the prompt: state │ speed │ first token │ context │ 5h │ 7d │ ⋮
-  // Colored text with a ⋮ Button that toggles the pane. Not one Button around it all: the desktop
+  // agy-style capsule above the prompt: [📊 Usage] state │ speed │ first token │ context │ 5h │ 7d
+  // A 📊 Usage Button that toggles the pane, then colored text. Not one Button around it all: the desktop
   // draws a button's children in one color, which lost every color code (and the status line
   // takes plain text only).
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
@@ -367,12 +367,12 @@ export const register: Register = on => {
     }
     return (
       <Box key="capsule" flexDirection="row" alignItems="center">
-        <Text>{parts}</Text>
-        <Text> </Text>
-        {/* No `label`: the desktop app would draw it in place of the ⋮. */}
-        <Button key="usage" plain dimColor onPress={() => toggle($)}>
-          ⋮
+        {/* A clear button up front: colored text can't take a click, and a Button can't keep colors. */}
+        <Button key="usage" onPress={() => toggle($)}>
+          📊 Usage
         </Button>
+        <Text>  </Text>
+        <Text>{parts}</Text>
       </Box>
     )
   })
