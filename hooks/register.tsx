@@ -34,7 +34,82 @@ export const burn = (pct: number, resetsAt: string, kind: string, now: number) =
   const outAt = now + ((100 - pct) / perHour) * 3600e3
   return { perHour, outAt: outAt < end ? outAt : undefined }
 }
-const clockTime = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+// The system's date/time format. The mod runtime defaults to en-US, so session.start reads the OS
+// setting:
+//   Windows  regional settings: LocaleName, and sShortTime for 12/24 h
+//   macOS    `defaults read -g AppleLocale` (apps started from the Dock often have no LANG),
+//            AppleICUForce24HourTime / AppleICUForce12HourTime for the 12/24 h switch
+//   Linux    LC_ALL / LC_TIME / LANG
+// Each step that fails falls through to the environment, then to the runtime default.
+type Fmt = { locale?: string; hour12?: boolean; hour2?: boolean } // hour2: leading zero (Windows "HH")
+let fmt: Fmt = {}
+export const parseWindowsIntl = (regOut: string): Fmt => {
+  const val = (name: string) => new RegExp(`^\\s*${name}\\s+REG_SZ\\s+(.+?)\\s*$`, 'm').exec(regOut)?.[1]
+  const short = val('sShortTime')
+  return {
+    locale: val('LocaleName'),
+    hour12: short ? !/H/.test(short) : undefined,
+    hour2: short ? /HH|hh/.test(short) : undefined,
+  }
+}
+// "pl_PL.UTF-8", "de_DE@euro", macOS "pl_PL@rg=plzzzz" -> "pl-PL"; "C" / "POSIX" mean no locale.
+export const posixLocale = (v?: string) => {
+  const tag = v?.trim().split(/[.@]/)[0]?.replace(/_/g, '-')
+  return tag && tag !== 'C' && tag !== 'POSIX' ? tag : undefined
+}
+// A tag this runtime can format with, or undefined (an invalid tag makes Intl throw).
+export const usableLocale = (tag?: string) => {
+  try {
+    return tag && Intl.DateTimeFormat.supportedLocalesOf([tag]).length ? tag : undefined
+  } catch {
+    return undefined
+  }
+}
+// The OS calls detectFormat needs, as plain functions so tests can fake each OS.
+export type Host = {
+  os: string // `uname` sysname: Windows_NT, Darwin, Linux
+  run: (argv: string[]) => Promise<string | undefined> // stdout on exit 0, else undefined
+  env: { LC_ALL?: string; LC_TIME?: string; LANG?: string }
+}
+const hostOf = async ($: EngineInterface): Promise<Host> => ({
+  os: (await $.session.machine()).sysname,
+  run: async argv => {
+    try {
+      const r = await $.process.run(argv, { timeoutMs: 5000 })
+      return r.exitCode === 0 ? r.stdout.trim() : undefined
+    } catch {
+      return undefined
+    }
+  },
+  // $.env.get takes literal names only, so the three are read up front.
+  env: { LC_ALL: await $.env.get('LC_ALL'), LC_TIME: await $.env.get('LC_TIME'), LANG: await $.env.get('LANG') },
+})
+export const detectFormat = async ({ os, run, env }: Host): Promise<Fmt> => {
+  let found: Fmt = {}
+  if (os.startsWith('Windows')) {
+    found = parseWindowsIntl((await run(['reg', 'query', 'HKCU\\Control Panel\\International'])) ?? '')
+  } else if (os === 'Darwin') {
+    const force24 = await run(['defaults', 'read', '-g', 'AppleICUForce24HourTime'])
+    const force12 = await run(['defaults', 'read', '-g', 'AppleICUForce12HourTime'])
+    found = {
+      locale: posixLocale(await run(['defaults', 'read', '-g', 'AppleLocale'])),
+      hour12: force24 === '1' ? false : force12 === '1' ? true : undefined,
+    }
+  }
+  if (!usableLocale(found.locale)) {
+    found.locale = posixLocale(env.LC_ALL || env.LC_TIME || env.LANG)
+  }
+  // Keep a locale only if this runtime has data for it; hour12 alone still applies.
+  return { locale: usableLocale(found.locale), hour12: found.hour12, hour2: found.hour2 }
+}
+export const timeStr = (ms: number, f: Fmt = fmt) =>
+  new Date(ms).toLocaleTimeString(f.locale, {
+    hour: f.hour2 ? '2-digit' : 'numeric',
+    minute: '2-digit',
+    hour12: f.hour12,
+  })
+export const weekday = (ms: number, f: Fmt = fmt) => new Date(ms).toLocaleDateString(f.locale, { weekday: 'short' })
+const clockTime = (ms: number) => timeStr(ms)
 
 export const dayKey = (ms: number) => {
   const d = new Date(ms)
@@ -114,11 +189,11 @@ export const until = (iso: string | undefined, now: number) => {
 export const used = (pct: number) => `${Math.round(pct)}% used`
 
 // "Resets at 12:50 PM" today, "Resets Fri 7:00 AM" another day: the popover's wording, local time.
-export const resetsLabel = (iso: string, now: number) => {
-  const at = new Date(iso)
-  const time = at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-  const isToday = at.toDateString() === new Date(now).toDateString()
-  return isToday ? `Resets at ${time}` : `Resets ${at.toLocaleDateString([], { weekday: 'short' })} ${time}`
+export const resetsLabel = (iso: string, now: number, f: Fmt = fmt) => {
+  const at = Date.parse(iso)
+  const time = timeStr(at, f)
+  const isToday = new Date(at).toDateString() === new Date(now).toDateString()
+  return isToday ? `Resets at ${time}` : `Resets ${weekday(at, f)} ${time}`
 }
 const colorFor = (pct: number) => (pct >= 90 ? 'red' : pct >= 70 ? 'yellow' : 'green')
 const k = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : `${n}`)
@@ -144,6 +219,12 @@ const store = async ($: EngineInterface, { context, rateLimits, cost }: Figures)
 type WeeklyLast = { pct: number; resetsAt?: string }
 export const weeklyStep = (last: WeeklyLast | undefined, pct: number, resetsAt?: string) =>
   !last ? 0 : last.resetsAt !== resetsAt ? pct : Math.max(0, pct - last.pct) // new window: all of it
+// Weekly % not yet put on a day: the figure now, less the days tracked since this window opened.
+export const untrackedWeekly = (pct: number, resetsAt: string, byDay: Record<string, number>) => {
+  const opened = dayKey(Date.parse(resetsAt) - 7 * 86400e3)
+  const tracked = Object.entries(byDay).reduce((n, [day, v]) => (day >= opened ? n + v : n), 0)
+  return Math.max(0, Math.round((pct - tracked) * 10) / 10)
+}
 const recordWeekly = async ($: EngineInterface, pct: number, resetsAt?: string) => {
   const last = (await $.store.get('weeklyLast')) as WeeklyLast | undefined
   if (last && last.pct === pct && last.resetsAt === resetsAt) return
@@ -175,6 +256,11 @@ export const register: Register = on => {
     $.ui.status(undefined) // clear the plain-text line an earlier version pinned
     void $.ui.open({ id: PANE, title: 'Usage', placement: 'widget' })
     await store($, await $.session.usage())
+    // Not awaited: a slow `reg` must not hold up the session; times redraw once it answers.
+    void hostOf($)
+      .then(detectFormat)
+      .then(async f => ((fmt = f), await update($, tick, n => n + 1)))
+      .catch(() => {})
     // agy polls every 6.5s idle; 15s is enough for countdowns, pace and the active count.
     $.clock.every(REFRESH_MS, () => void refresh($).catch(() => {}))
     return next(e)
@@ -342,7 +428,11 @@ export const register: Register = on => {
     })
     // Scale to the next round number (1, 2, 5 × 10ⁿ) above the busiest day, so today's bar fills up
     // through the day instead of always being the full-width maximum.
-    const scale = niceCeil(Math.max(...last7.map(d => d.pct)))
+    // This week's figure not yet assigned to a day: used before the mod first saw it, or while no
+    // session ran it. Derived, so nothing extra is stored and it goes away at the weekly reset.
+    const sevenDay = u.limits.find(l => l.kind === 'seven_day')
+    const untracked = sevenDay?.resetsAt ? untrackedWeekly(sevenDay.percentUsed, sevenDay.resetsAt, weekly) : 0
+    const scale = niceCeil(Math.max(untracked, ...last7.map(d => d.pct)))
     const week: Record<string, DayStat> = {}
     for (const { day } of last7) for (const [m, d] of Object.entries(day)) week[m] = add(week[m], d)
     const weekModels = Object.entries(week).sort(([, a], [, b]) => b.output - a.output)
@@ -423,10 +513,19 @@ export const register: Register = on => {
           {u.usd !== undefined && <Text dimColor>Cost (API-price estimate): ${u.usd.toFixed(2)}</Text>}
         </Box>
 
-        {last7.some(d => d.out || d.pct) && (
+        {(untracked > 0 || last7.some(d => d.out || d.pct)) && (
           <Box flexDirection="column">
             <Text bold>Last 7 days</Text>
             <Text dimColor>Weekly limit used per day (bar = {scale}% of the week)</Text>
+            {untracked > 0 && (
+              <Text>
+                <Text dimColor>Before tracking </Text>
+                <Text color="green">{'█'.repeat(Math.max(1, Math.round((untracked / scale) * 10)))}</Text>
+                <Text dimColor>
+                  {'░'.repeat(10 - Math.max(1, Math.round((untracked / scale) * 10)))} {untracked}% · this week, day unknown
+                </Text>
+              </Text>
+            )}
             {last7.map((d, i) => {
               // Fixed-width label column: the desktop draws a proportional font, so spaces don't align.
               const full = d.pct ? Math.max(1, Math.round((d.pct / scale) * 10)) : 0
@@ -435,7 +534,7 @@ export const register: Register = on => {
                 <Box flexDirection="row">
                   <Box width={7}>
                     <Text dimColor>
-                      {i === 6 ? 'Today' : new Date(now - (6 - i) * 86400e3).toLocaleDateString([], { weekday: 'short' })}
+                      {i === 6 ? 'Today' : weekday(now - (6 - i) * 86400e3)}
                     </Text>
                   </Box>
                   <Text>

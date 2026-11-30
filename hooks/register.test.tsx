@@ -1,6 +1,23 @@
 import { expect, test } from 'claude-code/testing'
 
-import { bar, burn, dayKey, hit, niceCeil, resetsLabel, until, used, weeklyStep } from './register'
+import type { Host } from './register'
+import {
+  bar,
+  burn,
+  dayKey,
+  detectFormat,
+  hit,
+  niceCeil,
+  parseWindowsIntl,
+  posixLocale,
+  resetsLabel,
+  timeStr,
+  until,
+  untrackedWeekly,
+  usableLocale,
+  used,
+  weeklyStep,
+} from './register'
 
 const PANE = {
   plugin: 'usage-monitor',
@@ -30,6 +47,29 @@ test('helpers', () => {
   expect([niceCeil(7600), niceCeil(200), niceCeil(1000), niceCeil(0)]).toEqual([10000, 200, 1000, 1])
   expect(hit([{ input: 10, cacheRead: 90, cacheWrite: 0 }])).toBe('90.0%')
   expect(hit([])).toBeUndefined()
+  const reg = '\r\nHKEY_CURRENT_USER\\Control Panel\\International\r\n    LocaleName    REG_SZ    pl-PL\r\n    sShortTime    REG_SZ    HH:mm\r\n'
+  expect(parseWindowsIntl(reg)).toEqual({ locale: 'pl-PL', hour12: false, hour2: true })
+  expect(parseWindowsIntl('    sShortTime    REG_SZ    h:mm tt')).toEqual({ locale: undefined, hour12: true, hour2: false })
+  expect(posixLocale('pl_PL.UTF-8')).toBe('pl-PL') // Linux
+  expect(posixLocale('pl_PL@rg=plzzzz')).toBe('pl-PL') // macOS AppleLocale with a region override
+  expect(posixLocale('de_DE@euro')).toBe('de-DE')
+  expect(posixLocale('C.UTF-8')).toBeUndefined()
+  expect(posixLocale('POSIX')).toBeUndefined()
+  expect(posixLocale(undefined)).toBeUndefined()
+  expect(usableLocale('en-US')).toBe('en-US')
+  expect(usableLocale('not a tag!')).toBeUndefined() // Intl would throw
+  expect(usableLocale(undefined)).toBeUndefined()
+  const at1450 = new Date(2026, 0, 5, 14, 50).getTime()
+  expect(timeStr(at1450, { hour12: false })).toBe('14:50')
+  expect(timeStr(at1450, { hour12: true })).toMatch(/^2:50\s?PM$/)
+  const at0750 = new Date(2026, 0, 5, 7, 50).getTime()
+  expect(timeStr(at0750, { hour12: false, hour2: true })).toBe('07:50') // Windows "HH:mm"
+  // Weekly window opened Fri Jan 2; Sat 1.5% and Mon 0.5% tracked, Dec 30 is from the previous window.
+  const resets = new Date(2026, 0, 9, 7, 0).toISOString()
+  const tracked = { '2025-12-30': 9, '2026-01-03': 1.5, '2026-01-05': 0.5 }
+  expect(untrackedWeekly(4, resets, tracked)).toBe(2)
+  expect(untrackedWeekly(1, resets, tracked)).toBe(0) // never negative
+  expect(untrackedWeekly(4, resets, {})).toBe(4) // nothing tracked yet: all of it
   expect(weeklyStep(undefined, 7, 'r1')).toBe(0) // first sighting: no baseline, count nothing
   expect(weeklyStep({ pct: 4, resetsAt: 'r1' }, 7.5, 'r1')).toBe(3.5)
   expect(weeklyStep({ pct: 7, resetsAt: 'r1' }, 6, 'r1')).toBe(0) // never negative
@@ -38,6 +78,54 @@ test('helpers', () => {
   const noon = new Date(2026, 0, 5, 12, 0).getTime()
   expect(resetsLabel(new Date(2026, 0, 5, 12, 50).toISOString(), noon)).toMatch(/^Resets at 12:50/)
   expect(resetsLabel(new Date(2026, 0, 9, 7, 0).toISOString(), noon)).toMatch(/^Resets \S+ 7:00/)
+})
+
+// The system date/time format on each OS, through fake hosts (the commands and env the mod reads).
+const host = (os: string, cmds: Record<string, string> = {}, vars: Record<string, string> = {}): Host => ({
+  os,
+  run: async argv => cmds[argv.join(' ')], // unknown command or unset key: undefined, as a non-zero exit
+  env: { LC_ALL: vars.LC_ALL, LC_TIME: vars.LC_TIME, LANG: vars.LANG },
+})
+const REG = 'reg query HKCU\\Control Panel\\International'
+
+test('format: Windows reads regional settings', async () => {
+  const out = '    LocaleName    REG_SZ    en-GB\r\n    sShortTime    REG_SZ    HH:mm\r\n'
+  expect(await detectFormat(host('Windows_NT', { [REG]: out }))).toEqual({ locale: 'en-GB', hour12: false, hour2: true })
+})
+
+test('format: Windows with no answer from reg falls back to the environment', async () => {
+  expect(await detectFormat(host('Windows_NT', {}, { LANG: 'en_GB.UTF-8' }))).toEqual({ locale: 'en-GB', hour12: undefined })
+})
+
+test('format: macOS reads AppleLocale and the 24-hour switch', async () => {
+  const mac = host('Darwin', {
+    'defaults read -g AppleLocale': 'en_GB@rg=plzzzz',
+    'defaults read -g AppleICUForce24HourTime': '1',
+  })
+  expect(await detectFormat(mac)).toEqual({ locale: 'en-GB', hour12: false })
+})
+
+test('format: macOS 12-hour switch', async () => {
+  const mac = host('Darwin', { 'defaults read -g AppleLocale': 'en_GB', 'defaults read -g AppleICUForce12HourTime': '1' })
+  expect(await detectFormat(mac)).toEqual({ locale: 'en-GB', hour12: true })
+})
+
+test('format: macOS falls back to LANG when defaults has nothing', async () => {
+  expect(await detectFormat(host('Darwin', {}, { LANG: 'en_GB.UTF-8' }))).toEqual({ locale: 'en-GB', hour12: undefined })
+})
+
+test('format: Linux reads LC_TIME before LANG', async () => {
+  const linux = host('Linux', {}, { LC_TIME: 'en_GB.UTF-8', LANG: 'en_US.UTF-8' })
+  expect(await detectFormat(linux)).toEqual({ locale: 'en-GB', hour12: undefined })
+})
+
+test('format: Linux LC_ALL wins over LC_TIME', async () => {
+  const linux = host('Linux', {}, { LC_ALL: 'en_US.UTF-8', LC_TIME: 'en_GB.UTF-8' })
+  expect(await detectFormat(linux)).toEqual({ locale: 'en-US', hour12: undefined })
+})
+
+test('format: Linux with LANG=C keeps the runtime default', async () => {
+  expect(await detectFormat(host('Linux', {}, { LANG: 'C.UTF-8' }))).toEqual({ locale: undefined, hour12: undefined })
 })
 
 test('the pane shows limits and context on every surface', async ($, on) => {
