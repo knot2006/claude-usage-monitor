@@ -227,7 +227,7 @@ test('the pane shows limits and context on every surface', async ($, on) => {
   } as never)
   expect((await busy.find({ key: 'capsule' }))?.text).toMatch(/[◐◓◑◒] 1 active/) // spinner frame while working
   await busy.unmount()
-  expect((await band.find({ key: 'usage' }))?.text).toBe('📊 Usage')
+  expect((await band.find({ key: 'usage' }))?.text).toBe('📊 Usage →')
   await band.press({ key: 'usage' })
   expect(isOpen).toBe(false)
   await band.unmount()

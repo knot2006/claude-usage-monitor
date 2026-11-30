@@ -371,7 +371,7 @@ export const register: Register = on => {
         <Text>  </Text>
         {/* A clear button at the end: colored text can't take a click, and a Button can't keep colors. */}
         <Button key="usage" onPress={() => toggle($)}>
-          📊 Usage
+          📊 Usage →
         </Button>
       </Box>
     )
