@@ -40,6 +40,7 @@ declare module 'claude-code' {
       speed: Shaped<Speed>
       models: Shaped<Record<string, ModelStat>>
       tick: number // bumped by the refresh timer so countdowns redraw
+      spin: number // spinner frame of the capsule's active dot, bumped while a reply streams
       agents: number // subagents running now
       pending: Shaped<Record<string, DayStat>> // requests not yet saved to the 7-day history
     }

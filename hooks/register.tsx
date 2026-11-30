@@ -20,6 +20,13 @@ const models = atom({ plugin: 'usage-monitor', key: 'models' } as const, {} as R
 const tick = atom({ plugin: 'usage-monitor', key: 'tick' } as const, 0)
 const agents = atom({ plugin: 'usage-monitor', key: 'agents' } as const, 0)
 const REFRESH_MS = 15_000
+// Capsule flair: a spinner frame bumped while a reply streams, and colors graded by how good a
+// number is. Speed: Opus streams ~60-100 t/s, so under 30 is slow. First token: over 5 s is slow.
+const spin = atom({ plugin: 'usage-monitor', key: 'spin' } as const, 0)
+const SPIN = '◐◓◑◒'
+const SPIN_MS = 300
+export const speedColor = (tps: number) => (tps >= 60 ? 'green' : tps >= 30 ? 'yellow' : 'red')
+export const ttftColor = (ms: number) => (ms < 2000 ? 'green' : ms < 5000 ? 'yellow' : 'red')
 const WINDOW_MS: Record<string, number> = { five_hour: 5 * 3600e3, seven_day: 7 * 86400e3 }
 
 // Pace over the current window so far: % used / hours since the window opened (resetsAt - length).
@@ -279,36 +286,70 @@ export const register: Register = on => {
     const { Button, Text } = $.ui.resolve(e)
     await read($, tick)
     const now = await $.clock.now()
-    const sep = <Text dimColor> │ </Text>
-    // agy's "● N active": this chat while it works, plus running subagents.
+    const sep = <Text dimColor>  │  </Text>
+    // agy's "● N active": this chat while it works, plus running subagents. The dot spins while
+    // text streams (turn.step bumps `spin`), so a live reply is visible at a glance.
     const active = (e.props.isWorking ? 1 : 0) + (await read($, agents))
+    const frame = SPIN[(await read($, spin)) % SPIN.length]
     const parts: RenderChildren[] = [
-      active ? <Text color="green">● {active} active</Text> : <Text dimColor>○ idle</Text>,
+      active ? (
+        <Text color="green" bold>
+          {frame} {active} active
+        </Text>
+      ) : (
+        <Text dimColor>○ idle</Text>
+      ),
     ]
     // Always drawn, "–" until a reply is timed, so the slot doesn't vanish after a reload.
     parts.push(
       sep,
-      s.lastTps === undefined ? <Text dimColor>– t/s</Text> : <Text color="green">{Math.round(s.lastTps)} t/s</Text>,
+      <Text color="yellow">⚡</Text>,
+      s.lastTps === undefined ? (
+        <Text dimColor>–</Text>
+      ) : (
+        <Text color={speedColor(s.lastTps)} bold>
+          {Math.round(s.lastTps)}
+        </Text>
+      ),
+      <Text dimColor> t/s</Text>,
       sep,
-      <Text dimColor={s.lastTtftMs === undefined}>
-        {s.lastTtftMs === undefined ? '–' : (s.lastTtftMs / 1000).toFixed(1)}s
-      </Text>,
+      <Text dimColor>⏱ </Text>,
+      s.lastTtftMs === undefined ? (
+        <Text dimColor>–</Text>
+      ) : (
+        <Text color={ttftColor(s.lastTtftMs)} bold>
+          {(s.lastTtftMs / 1000).toFixed(1)}s
+        </Text>
+      ),
     )
     if (u.contextPercent !== undefined) {
       const c = u.contextPercent
-      parts.push(sep, <Text color={colorFor(c)}>{ring(c)} </Text>, <Text>ctx {Math.round(c)}%</Text>)
+      parts.push(
+        sep,
+        <Text color={colorFor(c)}>{ring(c)} </Text>,
+        <Text dimColor>ctx </Text>,
+        <Text bold>{Math.round(c)}%</Text>,
+      )
     }
     for (const l of u.limits.filter(l => SHORT[l.kind])) {
       parts.push(
         sep,
         <Text color={colorFor(l.percentUsed)}>{ring(l.percentUsed)} </Text>,
-        <Text>{SHORT[l.kind]} </Text>,
-        <Text color={colorFor(l.percentUsed)}>{Math.round(l.percentUsed)}%</Text>,
+        <Text dimColor>{SHORT[l.kind]} </Text>,
+        <Text color={colorFor(l.percentUsed)} bold>
+          {Math.round(l.percentUsed)}%
+        </Text>,
       )
       if (l.resetsAt && l.kind === 'five_hour') {
-        parts.push(<Text dimColor> ↻{until(l.resetsAt, now)}</Text>)
+        parts.push(<Text dimColor> ↻ {until(l.resetsAt, now)}</Text>)
         const pace = burn(l.percentUsed, l.resetsAt, l.kind, now)
-        if (pace?.outAt) parts.push(<Text color="red"> ⚠ out {clockTime(pace.outAt)}</Text>)
+        if (pace?.outAt) {
+          parts.push(
+            <Text color="red" bold>
+              {'  '}⚠ out {clockTime(pace.outAt)}
+            </Text>,
+          )
+        }
       }
     }
     parts.push(<Text dimColor>  ⋮</Text>)
@@ -333,8 +374,15 @@ export const register: Register = on => {
     const start = await $.clock.now()
     let first: number | undefined
     const stream = next(e)
+    let spun = 0
     for await (const chunk of stream) {
-      if (first === undefined) first = await $.clock.now()
+      const t = await $.clock.now()
+      if (first === undefined) first = t
+      // Main loop only, at most every SPIN_MS: subagents streaming in parallel would spin it wildly.
+      if (!e.agentId && t - spun >= SPIN_MS) {
+        spun = t
+        void update($, spin, n => n + 1)
+      }
       yield chunk
     }
     const r = await stream.result

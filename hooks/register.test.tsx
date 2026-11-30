@@ -11,7 +11,9 @@ import {
   parseWindowsIntl,
   posixLocale,
   resetsLabel,
+  speedColor,
   timeStr,
+  ttftColor,
   until,
   untrackedWeekly,
   usableLocale,
@@ -47,6 +49,8 @@ test('helpers', () => {
   expect([niceCeil(7600), niceCeil(200), niceCeil(1000), niceCeil(0)]).toEqual([10000, 200, 1000, 1])
   expect(hit([{ input: 10, cacheRead: 90, cacheWrite: 0 }])).toBe('90.0%')
   expect(hit([])).toBeUndefined()
+  expect([speedColor(80), speedColor(45), speedColor(12)]).toEqual(['green', 'yellow', 'red'])
+  expect([ttftColor(900), ttftColor(3000), ttftColor(8000)]).toEqual(['green', 'yellow', 'red'])
   const reg = '\r\nHKEY_CURRENT_USER\\Control Panel\\International\r\n    LocaleName    REG_SZ    pl-PL\r\n    sShortTime    REG_SZ    HH:mm\r\n'
   expect(parseWindowsIntl(reg)).toEqual({ locale: 'pl-PL', hour12: false, hour2: true })
   expect(parseWindowsIntl('    sShortTime    REG_SZ    h:mm tt')).toEqual({ locale: undefined, hour12: true, hour2: false })
@@ -204,7 +208,8 @@ test('the pane shows limits and context on every surface', async ($, on) => {
   expect((await full.find({ type: 'Text', text: /opus-5-5: / }))?.text).toContain('opus-5-5: 1 req · in 100 · out 100')
   await full.unmount()
   // 100 output tokens over the whole request (2-3 clock reads of 1s), not over the visible tail.
-  const tps = Number(/│ (\d+) t\/s │ 1\.0s/.exec(capsule ?? '')?.[1])
+  expect(capsule).toContain('⏱ 1.0s')
+  const tps = Number(/⚡(\d+) t\/s/.exec(capsule ?? '')?.[1])
   expect(tps >= 25 && tps <= 50).toBe(true)
   expect(capsule).toContain('◑ 5h 42%')
   expect(capsule).toContain('◔ 7d 7%')
@@ -215,7 +220,7 @@ test('the pane shows limits and context on every surface', async ($, on) => {
     component: 'AbovePrompt',
     props: { hasSurvey: false, isCollapsed: false, isWorking: true, maxRows: 4, bodyColumns: 80 },
   } as never)
-  expect((await busy.find({ type: 'Button' }))?.text).toContain('● 1 active')
+  expect((await busy.find({ type: 'Button' }))?.text).toMatch(/[◐◓◑◒] 1 active/) // spinner frame while working
   await busy.unmount()
   await band.press({ key: 'usage' })
   expect(isOpen).toBe(false)
