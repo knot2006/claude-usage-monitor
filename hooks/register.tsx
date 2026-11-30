@@ -211,19 +211,6 @@ export const resetsLabel = (iso: string, now: number, f: Fmt = fmt) => {
 export const colorFor = (pct: number) => (pct >= 80 ? 'red' : pct >= 50 ? 'yellow' : 'green')
 // Cache hit is the other way round, high is good: green from 70, yellow from 40, red below.
 export const cacheColor = (pct: number) => (pct >= 70 ? 'green' : pct >= 40 ? 'yellow' : 'red')
-// Pace arrow: % used against the share of the window gone by. Ahead by 20+ points ⇈, 5+ ↑,
-// behind by 20+ ⇊, 5+ ↓, else → (on track).
-export const paceArrow = (pct: number, resetsAt: string, kind: string, now: number) => {
-  const len = WINDOW_MS[kind]
-  if (!len) return undefined
-  const elapsedPct = ((now - (Date.parse(resetsAt) - len)) / len) * 100
-  const diff = pct - Math.min(100, Math.max(0, elapsedPct))
-  if (diff > 20) return { arrow: '⇈', color: '#ff5555' } // bright red
-  if (diff > 5) return { arrow: '↑', color: 'yellow' }
-  if (diff < -20) return { arrow: '⇊', color: '#55ff55' } // bright green
-  if (diff < -5) return { arrow: '↓', color: 'green' }
-  return { arrow: '→', color: undefined } // on track: dim
-}
 const k = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : `${n}`)
 
 type Figures = { context: SessionContextUsage; rateLimits: SessionRateLimit[]; cost?: SessionCost }
@@ -358,7 +345,6 @@ export const register: Register = on => {
       )
     }
     for (const l of u.limits.filter(l => SHORT[l.kind])) {
-      const arrow = l.resetsAt ? paceArrow(l.percentUsed, l.resetsAt, l.kind, now) : undefined
       parts.push(
         sep,
         <Text color={colorFor(l.percentUsed)}>{ring(l.percentUsed)} </Text>,
@@ -367,11 +353,6 @@ export const register: Register = on => {
           {Math.round(l.percentUsed)}%
         </Text>,
       )
-      if (arrow) {
-        parts.push(
-          arrow.color ? <Text color={arrow.color}> {arrow.arrow}</Text> : <Text dimColor> {arrow.arrow}</Text>,
-        )
-      }
       if (l.resetsAt && l.kind === 'five_hour') {
         parts.push(<Text dimColor> ↻ {until(l.resetsAt, now)}</Text>)
         const pace = burn(l.percentUsed, l.resetsAt, l.kind, now)
@@ -490,20 +471,12 @@ export const register: Register = on => {
     const pace = (pct: number, resetsAt: string, kind: string) => {
       const p = burn(pct, resetsAt, kind, now)
       if (!p) return null
-      const a = paceArrow(pct, resetsAt, kind, now)
-      const mark = a && (a.color ? <Text color={a.color}>{a.arrow} </Text> : <Text dimColor>{a.arrow} </Text>)
       return p.outAt ? (
-        <Text>
-          {mark}
-          <Text color="red">
-            Pace {p.perHour.toFixed(1)}%/h · runs out ~{clockTime(p.outAt)}
-          </Text>
+        <Text color="red">
+          Pace {p.perHour.toFixed(1)}%/h · runs out ~{clockTime(p.outAt)}
         </Text>
       ) : (
-        <Text>
-          {mark}
-          <Text dimColor>Pace {p.perHour.toFixed(1)}%/h · lasts until reset</Text>
-        </Text>
+        <Text dimColor>Pace {p.perHour.toFixed(1)}%/h · lasts until reset</Text>
       )
     }
     // Cache hit colored the usage-pulse way (high is good).

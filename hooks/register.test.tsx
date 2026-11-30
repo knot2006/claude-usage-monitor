@@ -10,7 +10,6 @@ import {
   detectFormat,
   hit,
   niceCeil,
-  paceArrow,
   parseWindowsIntl,
   posixLocale,
   resetsLabel,
@@ -52,14 +51,6 @@ test('helpers', () => {
   // usage-pulse thresholds
   expect([colorFor(49.9), colorFor(50), colorFor(79.9), colorFor(80)]).toEqual(['green', 'yellow', 'yellow', 'red'])
   expect([cacheColor(70), cacheColor(69.9), cacheColor(40), cacheColor(39.9)]).toEqual(['green', 'yellow', 'yellow', 'red'])
-  // 5h window half gone (resets in 2.5h): 50% used is on track; 58% ahead; 75% far ahead; 40% behind; 20% far behind
-  const half = new Date(t0 + 2.5 * 3600e3).toISOString()
-  expect(paceArrow(50, half, 'five_hour', t0)?.arrow).toBe('→')
-  expect(paceArrow(58, half, 'five_hour', t0)?.arrow).toBe('↑')
-  expect(paceArrow(75, half, 'five_hour', t0)?.arrow).toBe('⇈')
-  expect(paceArrow(40, half, 'five_hour', t0)?.arrow).toBe('↓')
-  expect(paceArrow(20, half, 'five_hour', t0)?.arrow).toBe('⇊')
-  expect(paceArrow(20, half, 'spend_limit', t0)).toBeUndefined()
   expect([niceCeil(7600), niceCeil(200), niceCeil(1000), niceCeil(0)]).toEqual([10000, 200, 1000, 1])
   expect(hit([{ input: 10, cacheRead: 90, cacheWrite: 0 }])).toBe('90.0%')
   expect(hit([])).toBeUndefined()
