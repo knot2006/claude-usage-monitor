@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { bar, burn, dayKey, resetsLabel, until, used } from './register'
+import { bar, burn, dayKey, hit, niceCeil, resetsLabel, until, used } from './register'
 
 const PANE = {
   plugin: 'usage-monitor',
@@ -27,6 +27,9 @@ test('helpers', () => {
   expect(burn(50, in2h30, 'five_hour', t0)).toEqual({ perHour: 20, outAt: undefined }) // lasts exactly to reset
   expect(burn(60, in2h30, 'five_hour', t0)?.outAt).toBe(t0 + (40 / 24) * 3600e3) // 24%/h, 40% left
   expect(burn(5, new Date(t0 + 4.95 * 3600e3).toISOString(), 'five_hour', t0)).toBeUndefined() // 3 min in
+  expect([niceCeil(7600), niceCeil(200), niceCeil(1000), niceCeil(0)]).toEqual([10000, 200, 1000, 1])
+  expect(hit([{ input: 10, cacheRead: 90, cacheWrite: 0 }])).toBe('90.0%')
+  expect(hit([])).toBeUndefined()
   expect(dayKey(new Date(2026, 0, 5, 23, 59).getTime())).toBe('2026-01-05')
   const noon = new Date(2026, 0, 5, 12, 0).getTime()
   expect(resetsLabel(new Date(2026, 0, 5, 12, 50).toISOString(), noon)).toMatch(/^Resets at 12:50/)
@@ -84,7 +87,7 @@ test('the pane shows limits and context on every surface', async ($, on) => {
     expect((await ui.find({ type: 'Text', text: /Cost/ }))?.text).toBe('Cost (API-price estimate): $1.50')
     expect((await ui.find({ type: 'Text', text: /^opus-5-5/ }))?.text).toContain('1 req')
     expect((await ui.find({ type: 'Text', text: /^haiku-5-5/ }))?.text).toContain('1 req')
-    expect((await ui.find({ type: 'Text', text: /cache 90%/ }))?.text).toContain('in 100 · out 100')
+    expect((await ui.find({ type: 'Text', text: /cache 90\.0%/ }))?.text).toContain('in 100 · out 100')
     await ui.unmount()
   }
 
@@ -101,7 +104,10 @@ test('the pane shows limits and context on every surface', async ($, on) => {
   expect((await full.find({ type: 'Text', text: /read 90/ }))?.text).toContain('read 90 · written 0 · uncached 10')
   expect((await full.find({ type: 'Text', text: /^Last 7 days/ }))?.text).toBe('Last 7 days')
   expect((await full.find({ type: 'Text', text: /^Today$/ }))?.text).toBe('Today')
-  expect((await full.find({ type: 'Text', text: /^██████████ 200$/ }))?.text).toBe('██████████ 200') // opus + haiku, 100 each
+  // opus + haiku, 100 each: 200 on a 200 scale, 180 of 200 input read from cache
+  expect((await full.find({ type: 'Text', text: /^██████████ 200/ }))?.text).toBe('██████████ 200 · cache 90.0%')
+  expect((await full.find({ type: 'Text', text: /^Sun|^Mon|^Tue|^Wed|^Thu|^Fri|^Sat/ }))?.text).toMatch(/^\w{3}$/)
+  expect((await full.find({ type: 'Text', text: /^░{10} –$/ }))?.text).toBe('░░░░░░░░░░ –')
   expect((await full.find({ type: 'Text', text: /opus-5-5: / }))?.text).toContain('opus-5-5: 1 req · in 100 · out 100')
   await full.unmount()
   // 100 output tokens over the whole request (2-3 clock reads of 1s), not over the visible tail.

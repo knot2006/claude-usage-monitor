@@ -58,6 +58,18 @@ const flush = async ($: EngineInterface, now: number) => {
   await $.store.set('days', days)
 }
 
+export const niceCeil = (n: number) => {
+  if (n <= 0) return 1
+  const p = 10 ** Math.floor(Math.log10(n))
+  return ([1, 2, 5, 10].find(f => f * p >= n) ?? 10) * p
+}
+// Cache hit over token buckets, one decimal; undefined with no input.
+export const hit = (rows: { input: number; cacheRead: number; cacheWrite: number }[]) => {
+  const all = rows.reduce((n, r) => n + r.input + r.cacheRead + r.cacheWrite, 0)
+  const read = rows.reduce((n, r) => n + r.cacheRead, 0)
+  return all ? `${((read / all) * 100).toFixed(1)}%` : undefined
+}
+
 const add = (a: DayStat | undefined, b: DayStat): DayStat => ({
   requests: (a?.requests ?? 0) + b.requests,
   input: (a?.input ?? 0) + b.input,
@@ -306,7 +318,9 @@ export const register: Register = on => {
       if (key === keys[6]) for (const [m, b] of Object.entries(unsaved)) day[m] = add(day[m], b)
       return { key, day, out: Object.values(day).reduce((n, d) => n + d.output, 0) }
     })
-    const maxOut = Math.max(1, ...last7.map(d => d.out))
+    // Scale to the next round number (1, 2, 5 × 10ⁿ) above the busiest day, so today's bar fills up
+    // through the day instead of always being the full-width maximum.
+    const scale = niceCeil(Math.max(...last7.map(d => d.out)))
     const week: Record<string, DayStat> = {}
     for (const { day } of last7) for (const [m, d] of Object.entries(day)) week[m] = add(week[m], d)
     const weekModels = Object.entries(week).sort(([, a], [, b]) => b.output - a.output)
@@ -365,7 +379,7 @@ export const register: Register = on => {
                     {shortModel(id)} <Text dimColor>· {m.requests} req</Text>
                   </Text>
                   <Text dimColor>
-                    {'  '}in {k(mIn)} · out {k(m.output)} · cache {mIn ? Math.round((m.cacheRead / mIn) * 100) : 0}% ·{' '}
+                    {'  '}in {k(mIn)} · out {k(m.output)} · cache {hit([m]) ?? '–'} ·{' '}
                     {tps}
                   </Text>
                 </Box>
@@ -390,10 +404,11 @@ export const register: Register = on => {
         {last7.some(d => d.out) && (
           <Box flexDirection="column">
             <Text bold>Last 7 days</Text>
-            <Text dimColor>Output tokens per day</Text>
+            <Text dimColor>Output tokens per day (bar = {k(scale)})</Text>
             {last7.map((d, i) => {
               // Fixed-width label column: the desktop draws a proportional font, so spaces don't align.
-              const full = d.out ? Math.max(1, Math.round((d.out / maxOut) * 10)) : 0
+              const full = d.out ? Math.max(1, Math.round((d.out / scale) * 10)) : 0
+              const dayHit = hit(Object.values(d.day))
               return (
                 <Box flexDirection="row">
                   <Box width={7}>
@@ -401,14 +416,12 @@ export const register: Register = on => {
                       {i === 6 ? 'Today' : new Date(now - (6 - i) * 86400e3).toLocaleDateString([], { weekday: 'short' })}
                     </Text>
                   </Box>
-                  {d.out ? (
-                    <Text>
-                      <Text color="green">{'█'.repeat(full)}</Text>
-                      <Text dimColor>{'░'.repeat(10 - full)}</Text> {k(d.out)}
-                    </Text>
-                  ) : (
-                    <Text dimColor>–</Text>
-                  )}
+                  <Text>
+                    <Text color="green">{'█'.repeat(full)}</Text>
+                    <Text dimColor>{'░'.repeat(10 - full)}</Text>
+                    {d.out ? ` ${k(d.out)}` : <Text dimColor> –</Text>}
+                    {dayHit && <Text dimColor> · cache {dayHit}</Text>}
+                  </Text>
                 </Box>
               )
             })}
@@ -416,7 +429,8 @@ export const register: Register = on => {
             {weekModels.map(([id, m]) => (
               <Text dimColor>
                 {'  '}
-                {shortModel(id)}: {m.requests} req · in {k(m.input + m.cacheRead + m.cacheWrite)} · out {k(m.output)}
+                {shortModel(id)}: {m.requests} req · in {k(m.input + m.cacheRead + m.cacheWrite)} · out {k(m.output)} · cache{' '}
+                {hit([m])}
               </Text>
             ))}
           </Box>
