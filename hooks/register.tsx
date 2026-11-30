@@ -40,13 +40,16 @@ export const dayKey = (ms: number) => {
   const d = new Date(ms)
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
-// Requests not yet written to $.store; flushed by the timer so writes are serial in this session.
+// Requests not yet written to $.store, kept in $.state so a reload doesn't lose them (a module
+// variable did); flushed by the timer so writes are serial in this session.
 // shortcut: two sessions flushing at once can drop one's batch; upgrade with a per-session key.
-let pending: Record<string, DayStat> = {}
+const pending = atom({ plugin: 'usage-monitor', key: 'pending' } as const, {} as Record<string, DayStat>, {
+  shape: 'pending-1',
+})
 const flush = async ($: EngineInterface, now: number) => {
-  if (!Object.keys(pending).length) return
-  const batch = pending
-  pending = {}
+  let batch: Record<string, DayStat> = {}
+  await update($, pending, cur => ((batch = cur), {}))
+  if (!Object.keys(batch).length) return
   const key = dayKey(now)
   const days = ((await $.store.get('days')) ?? {}) as Days
   const day = (days[key] ??= {})
@@ -221,12 +224,14 @@ export const register: Register = on => {
       const total = (await $.clock.now()) - start
       // Too short or too small to time honestly: count the tokens, not the time.
       const ms = total >= 500 && u.output_tokens >= 20 ? total : 0
-      const b = (pending[u.model] ??= { requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 })
-      b.requests += 1
-      b.input += u.input_tokens
-      b.output += u.output_tokens
-      b.cacheRead += u.cache_read_input_tokens
-      b.cacheWrite += u.cache_creation_input_tokens
+      const one: DayStat = {
+        requests: 1,
+        input: u.input_tokens,
+        output: u.output_tokens,
+        cacheRead: u.cache_read_input_tokens,
+        cacheWrite: u.cache_creation_input_tokens,
+      }
+      await update($, pending, cur => ({ ...cur, [u.model]: add(cur[u.model], one) }))
       await update($, models, all => {
         const m = all[u.model] ?? { requests: 0, input: 0, output: 0, timedOut: 0, cacheRead: 0, cacheWrite: 0, streamMs: 0 }
         return {
@@ -294,10 +299,11 @@ export const register: Register = on => {
 
     // History: 7 local days from $.store plus what this session hasn't flushed yet.
     const days = ((await $.store.get('days')) ?? {}) as Days
+    const unsaved = await read($, pending)
     const keys = Array.from({ length: 7 }, (_, i) => dayKey(now - (6 - i) * 86400e3))
     const last7 = keys.map(key => {
       const day = { ...(days[key] ?? {}) }
-      if (key === keys[6]) for (const [m, b] of Object.entries(pending)) day[m] = add(day[m], b)
+      if (key === keys[6]) for (const [m, b] of Object.entries(unsaved)) day[m] = add(day[m], b)
       return { key, day, out: Object.values(day).reduce((n, d) => n + d.output, 0) }
     })
     const maxOut = Math.max(1, ...last7.map(d => d.out))

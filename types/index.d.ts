@@ -41,6 +41,7 @@ declare module 'claude-code' {
       models: Shaped<Record<string, ModelStat>>
       tick: number // bumped by the refresh timer so countdowns redraw
       agents: number // subagents running now
+      pending: Shaped<Record<string, DayStat>> // requests not yet saved to the 7-day history
     }
   }
 }
