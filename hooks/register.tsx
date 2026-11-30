@@ -278,12 +278,14 @@ export const register: Register = on => {
   }))
 
   // agy-style capsule above the prompt: state │ speed │ first token │ context │ 5h │ 7d │ ⋮
-  // One Button so a click anywhere toggles the pane (the status line only takes plain text).
+  // Colored text with a ⋮ Button that toggles the pane. Not one Button around it all: the desktop
+  // draws a button's children in one color, which lost every color code (and the status line
+  // takes plain text only).
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const u = await read($, usage)
     if (!u || e.props.hasSurvey) return next(e)
     const s = await read($, speed)
-    const { Button, Text } = $.ui.resolve(e)
+    const { Box, Button, Text } = $.ui.resolve(e)
     await read($, tick)
     const now = await $.clock.now()
     const sep = <Text dimColor>  │  </Text>
@@ -328,7 +330,9 @@ export const register: Register = on => {
         sep,
         <Text color={colorFor(c)}>{ring(c)} </Text>,
         <Text dimColor>ctx </Text>,
-        <Text bold>{Math.round(c)}%</Text>,
+        <Text color={colorFor(c)} bold>
+          {Math.round(c)}%
+        </Text>,
       )
     }
     for (const l of u.limits.filter(l => SHORT[l.kind])) {
@@ -352,12 +356,15 @@ export const register: Register = on => {
         }
       }
     }
-    parts.push(<Text dimColor>  ⋮</Text>)
     return (
-      // No `label`: the desktop app draws a label in place of the children.
-      <Button key="usage" plain onPress={() => toggle($)}>
-        {parts}
-      </Button>
+      <Box key="capsule" flexDirection="row" alignItems="center">
+        <Text>{parts}</Text>
+        <Text> </Text>
+        {/* No `label`: the desktop app would draw it in place of the ⋮. */}
+        <Button key="usage" plain dimColor onPress={() => toggle($)}>
+          ⋮
+        </Button>
+      </Box>
     )
   })
 

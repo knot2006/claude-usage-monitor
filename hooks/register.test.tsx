@@ -193,7 +193,7 @@ test('the pane shows limits and context on every surface', async ($, on) => {
     component: 'AbovePrompt',
     props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 4, bodyColumns: 80 },
   } as never)
-  const capsule = (await band.find({ type: 'Button' }))?.text
+  const capsule = (await band.find({ key: 'capsule' }))?.text
   expect(capsule).toContain('○ idle')
   const full = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect((await full.find({ type: 'Text', text: /^Cache hit/ }))?.text).toBe('Cache hit: 90.0%')
@@ -220,7 +220,7 @@ test('the pane shows limits and context on every surface', async ($, on) => {
     component: 'AbovePrompt',
     props: { hasSurvey: false, isCollapsed: false, isWorking: true, maxRows: 4, bodyColumns: 80 },
   } as never)
-  expect((await busy.find({ type: 'Button' }))?.text).toMatch(/[◐◓◑◒] 1 active/) // spinner frame while working
+  expect((await busy.find({ key: 'capsule' }))?.text).toMatch(/[◐◓◑◒] 1 active/) // spinner frame while working
   await busy.unmount()
   await band.press({ key: 'usage' })
   expect(isOpen).toBe(false)
