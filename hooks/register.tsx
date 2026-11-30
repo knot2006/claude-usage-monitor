@@ -372,13 +372,27 @@ export const register: Register = on => {
           <Box flexDirection="column" marginBottom={1}>
             <Text bold>Last 7 days</Text>
             <Text dimColor>Output tokens per day</Text>
-            {last7.map((d, i) => (
-              <Text>
-                <Text dimColor>{i === 6 ? 'Today' : new Date(now - (6 - i) * 86400e3).toLocaleDateString([], { weekday: 'short' })}</Text>
-                {'  '}
-                <Text color="green">{bar((d.out / maxOut) * 100, 10)}</Text> {d.out ? k(d.out) : <Text dimColor>–</Text>}
-              </Text>
-            ))}
+            {last7.map((d, i) => {
+              // Fixed-width label column: the desktop draws a proportional font, so spaces don't align.
+              const full = d.out ? Math.max(1, Math.round((d.out / maxOut) * 10)) : 0
+              return (
+                <Box flexDirection="row">
+                  <Box width={7}>
+                    <Text dimColor>
+                      {i === 6 ? 'Today' : new Date(now - (6 - i) * 86400e3).toLocaleDateString([], { weekday: 'short' })}
+                    </Text>
+                  </Box>
+                  {d.out ? (
+                    <Text>
+                      <Text color="green">{'█'.repeat(full)}</Text>
+                      <Text dimColor>{'░'.repeat(10 - full)}</Text> {k(d.out)}
+                    </Text>
+                  ) : (
+                    <Text dimColor>–</Text>
+                  )}
+                </Box>
+              )
+            })}
             <Text dimColor>Week by model:</Text>
             {weekModels.map(([id, m]) => (
               <Text dimColor>

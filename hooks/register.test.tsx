@@ -100,7 +100,8 @@ test('the pane shows limits and context on every surface', async ($, on) => {
   expect((await full.find({ type: 'Text', text: /^Cache hit/ }))?.text).toBe('Cache hit: 90.0%')
   expect((await full.find({ type: 'Text', text: /read 90/ }))?.text).toContain('read 90 · written 0 · uncached 10')
   expect((await full.find({ type: 'Text', text: /^Last 7 days/ }))?.text).toBe('Last 7 days')
-  expect((await full.find({ type: 'Text', text: /^Today/ }))?.text).toBe('Today  ██████████ 200') // opus + haiku, 100 each
+  expect((await full.find({ type: 'Text', text: /^Today$/ }))?.text).toBe('Today')
+  expect((await full.find({ type: 'Text', text: /^██████████ 200$/ }))?.text).toBe('██████████ 200') // opus + haiku, 100 each
   expect((await full.find({ type: 'Text', text: /opus-5-5: / }))?.text).toContain('opus-5-5: 1 req · in 100 · out 100')
   await full.unmount()
   // 100 output tokens over the whole request (2-3 clock reads of 1s), not over the visible tail.
