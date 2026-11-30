@@ -134,6 +134,27 @@ const store = async ($: EngineInterface, { context, rateLimits, cost }: Figures)
     usd: cost?.usd,
   }
   await update($, usage, () => u)
+  const week = u.limits.find(l => l.kind === 'seven_day')
+  if (week) await recordWeekly($, week.percentUsed, week.resetsAt)
+}
+
+// Weekly-limit % used per local day: each rise of the 7-day figure is added to the day it was seen.
+// Usage made while no session ran the mod (claude.ai chats share the weekly limit) lands on the day
+// the mod next sees it. The last reading is in $.store so sessions don't count the same rise twice.
+type WeeklyLast = { pct: number; resetsAt?: string }
+export const weeklyStep = (last: WeeklyLast | undefined, pct: number, resetsAt?: string) =>
+  !last ? 0 : last.resetsAt !== resetsAt ? pct : Math.max(0, pct - last.pct) // new window: all of it
+const recordWeekly = async ($: EngineInterface, pct: number, resetsAt?: string) => {
+  const last = (await $.store.get('weeklyLast')) as WeeklyLast | undefined
+  if (last && last.pct === pct && last.resetsAt === resetsAt) return
+  const delta = weeklyStep(last, pct, resetsAt)
+  await $.store.set('weeklyLast', { pct, resetsAt })
+  if (delta <= 0) return
+  const byDay = ((await $.store.get('weekly')) ?? {}) as Record<string, number>
+  const key = dayKey(await $.clock.now())
+  byDay[key] = Math.round(((byDay[key] ?? 0) + delta) * 10) / 10
+  for (const k of Object.keys(byDay).sort().slice(0, -30)) delete byDay[k]
+  await $.store.set('weekly', byDay)
 }
 
 // A ring that fills in quarters, like the agy capsule's gauges; any use shows the first quarter.
@@ -311,16 +332,17 @@ export const register: Register = on => {
 
     // History: 7 local days from $.store plus what this session hasn't flushed yet.
     const days = ((await $.store.get('days')) ?? {}) as Days
+    const weekly = ((await $.store.get('weekly')) ?? {}) as Record<string, number>
     const unsaved = await read($, pending)
     const keys = Array.from({ length: 7 }, (_, i) => dayKey(now - (6 - i) * 86400e3))
     const last7 = keys.map(key => {
       const day = { ...(days[key] ?? {}) }
       if (key === keys[6]) for (const [m, b] of Object.entries(unsaved)) day[m] = add(day[m], b)
-      return { key, day, out: Object.values(day).reduce((n, d) => n + d.output, 0) }
+      return { key, day, out: Object.values(day).reduce((n, d) => n + d.output, 0), pct: weekly[key] ?? 0 }
     })
     // Scale to the next round number (1, 2, 5 × 10ⁿ) above the busiest day, so today's bar fills up
     // through the day instead of always being the full-width maximum.
-    const scale = niceCeil(Math.max(...last7.map(d => d.out)))
+    const scale = niceCeil(Math.max(...last7.map(d => d.pct)))
     const week: Record<string, DayStat> = {}
     for (const { day } of last7) for (const [m, d] of Object.entries(day)) week[m] = add(week[m], d)
     const weekModels = Object.entries(week).sort(([, a], [, b]) => b.output - a.output)
@@ -401,13 +423,13 @@ export const register: Register = on => {
           {u.usd !== undefined && <Text dimColor>Cost (API-price estimate): ${u.usd.toFixed(2)}</Text>}
         </Box>
 
-        {last7.some(d => d.out) && (
+        {last7.some(d => d.out || d.pct) && (
           <Box flexDirection="column">
             <Text bold>Last 7 days</Text>
-            <Text dimColor>Output tokens per day (bar = {k(scale)})</Text>
+            <Text dimColor>Weekly limit used per day (bar = {scale}% of the week)</Text>
             {last7.map((d, i) => {
               // Fixed-width label column: the desktop draws a proportional font, so spaces don't align.
-              const full = d.out ? Math.max(1, Math.round((d.out / scale) * 10)) : 0
+              const full = d.pct ? Math.max(1, Math.round((d.pct / scale) * 10)) : 0
               const dayHit = hit(Object.values(d.day))
               return (
                 <Box flexDirection="row">
@@ -419,7 +441,8 @@ export const register: Register = on => {
                   <Text>
                     <Text color="green">{'█'.repeat(full)}</Text>
                     <Text dimColor>{'░'.repeat(10 - full)}</Text>
-                    {d.out ? ` ${k(d.out)}` : <Text dimColor> –</Text>}
+                    {d.pct ? ` ${d.pct}%` : <Text dimColor> –</Text>}
+                    {d.out > 0 && <Text dimColor> · {k(d.out)} out</Text>}
                     {dayHit && <Text dimColor> · cache {dayHit}</Text>}
                   </Text>
                 </Box>

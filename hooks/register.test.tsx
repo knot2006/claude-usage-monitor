@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { bar, burn, dayKey, hit, niceCeil, resetsLabel, until, used } from './register'
+import { bar, burn, dayKey, hit, niceCeil, resetsLabel, until, used, weeklyStep } from './register'
 
 const PANE = {
   plugin: 'usage-monitor',
@@ -30,6 +30,10 @@ test('helpers', () => {
   expect([niceCeil(7600), niceCeil(200), niceCeil(1000), niceCeil(0)]).toEqual([10000, 200, 1000, 1])
   expect(hit([{ input: 10, cacheRead: 90, cacheWrite: 0 }])).toBe('90.0%')
   expect(hit([])).toBeUndefined()
+  expect(weeklyStep(undefined, 7, 'r1')).toBe(0) // first sighting: no baseline, count nothing
+  expect(weeklyStep({ pct: 4, resetsAt: 'r1' }, 7.5, 'r1')).toBe(3.5)
+  expect(weeklyStep({ pct: 7, resetsAt: 'r1' }, 6, 'r1')).toBe(0) // never negative
+  expect(weeklyStep({ pct: 60, resetsAt: 'r1' }, 2, 'r2')).toBe(2) // new window: all of it
   expect(dayKey(new Date(2026, 0, 5, 23, 59).getTime())).toBe('2026-01-05')
   const noon = new Date(2026, 0, 5, 12, 0).getTime()
   expect(resetsLabel(new Date(2026, 0, 5, 12, 50).toISOString(), noon)).toMatch(/^Resets at 12:50/)
@@ -54,7 +58,7 @@ test('the pane shows limits and context on every surface', async ($, on) => {
     },
   }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  const saved: Record<string, unknown> = {}
+  const saved: Record<string, unknown> = { weeklyLast: { pct: 4 } } // weekly was 4% before this session
   on('store.get', (_, e) => ({ value: saved[e.key] }))
   on('store.set', (_, e) => ((saved[e.key] = e.value), { value: undefined }))
   on('clock.every', () => ({ value: undefined }) as never)
@@ -105,7 +109,8 @@ test('the pane shows limits and context on every surface', async ($, on) => {
   expect((await full.find({ type: 'Text', text: /^Last 7 days/ }))?.text).toBe('Last 7 days')
   expect((await full.find({ type: 'Text', text: /^Today$/ }))?.text).toBe('Today')
   // opus + haiku, 100 each: 200 on a 200 scale, 180 of 200 input read from cache
-  expect((await full.find({ type: 'Text', text: /^██████████ 200/ }))?.text).toBe('██████████ 200 · cache 90.0%')
+  // weekly went 4% -> 7%: 3% today on a 5% bar; plus today's tokens and cache
+  expect((await full.find({ type: 'Text', text: /^█+░* 3%/ }))?.text).toBe('██████░░░░ 3% · 200 out · cache 90.0%')
   expect((await full.find({ type: 'Text', text: /^Sun|^Mon|^Tue|^Wed|^Thu|^Fri|^Sat/ }))?.text).toMatch(/^\w{3}$/)
   expect((await full.find({ type: 'Text', text: /^░{10} –$/ }))?.text).toBe('░░░░░░░░░░ –')
   expect((await full.find({ type: 'Text', text: /opus-5-5: / }))?.text).toContain('opus-5-5: 1 req · in 100 · out 100')
