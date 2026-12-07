@@ -269,7 +269,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'usage-monitor', description: 'Show or hide the usage pane' })
     $.ui.status(undefined) // clear the plain-text line an earlier version pinned
-    void $.ui.open({ id: PANE, title: 'Usage', placement: 'widget' })
+    // The pane stays closed until asked for: the 📊 Usage button or /usage-monitor opens it.
     await store($, await $.session.usage())
     // Not awaited: a slow `reg` must not hold up the session; times redraw once it answers.
     void hostOf($)
