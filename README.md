@@ -29,5 +29,3 @@ claude plugin install usage-monitor --marketplace knot2006/claude-usage-monitor
 ```
 
 In the desktop app, where `/plugin` does not run: click + next to the prompt box, then Plugins, Add marketplace with `knot2006/claude-usage-monitor`, then Add plugin.
-
-This repository is private: installing needs read access on GitHub and a git credential for github.com on your machine (an SSH key, or `gh auth login` then `gh auth setup-git`).
