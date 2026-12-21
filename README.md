@@ -1,6 +1,9 @@
 # usage-monitor
 
-A Claude Code mod that shows your plan usage and session stats, inspired by the Antigravity usage monitor.
+A Claude Code mod that shows your plan usage and session stats.
+
+<img width="993" height="160" alt="image" src="https://github.com/user-attachments/assets/6bad1422-2201-4b06-9ae8-a56634c50e77" />
+
 
 - **Capsule above the prompt**: working/idle, last reply's tokens/sec and time to first token, context fill, 5-hour and weekly limit used with a reset countdown. Click it to show or hide the pane.
 - **Usage pane** (starts as a small widget in the desktop app): limits laid out like Claude's "Plan usage limits" popover, context window, speed, a per-model breakdown (requests, tokens, cache hit, speed; subagents included) and session tokens with cache read/write split and an API-price cost estimate.
