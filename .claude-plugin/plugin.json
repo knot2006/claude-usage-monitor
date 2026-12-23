@@ -2,5 +2,14 @@
   "name": "usage-monitor",
   "version": "0.1.2",
   "description": "Pane and status line showing 5-hour and weekly limits, context fill and session cost",
-  "types": "./types/index.d.ts"
+  "types": "./types/index.d.ts",
+  "network": { "hosts": ["raw.githubusercontent.com"] },
+  "userConfig": {
+    "checkForUpdates": {
+      "type": "boolean",
+      "title": "Check for updates",
+      "description": "Ask GitHub about once a day whether a newer version is out, and show a notice in the Usage pane. Only the public version file is read. Off: nothing is fetched.",
+      "default": true
+    }
+  }
 }

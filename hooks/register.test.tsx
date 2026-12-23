@@ -3,7 +3,8 @@ import type { TestBody } from 'claude-code/testing'
 
 import type { On } from 'claude-code'
 
-import type { Host } from './register'
+import { barSvg, dotSvg, fit, ringSvg, sparkSvg, sparkText } from './draw'
+import type { Host } from './format'
 import {
   bar,
   burn,
@@ -21,11 +22,13 @@ import {
   timeStr,
   ttftColor,
   until,
-  untrackedWeekly,
   usableLocale,
   used,
-  weeklyStep,
-} from './register'
+} from './format'
+import { untrackedWeekly, weeklyStep } from './register'
+import { elapsed, follow } from './team'
+import { isNewer, versionIn } from './update'
+import { evenPace } from './view'
 
 const PANE = {
   plugin: 'usage-monitor',
@@ -197,85 +200,175 @@ test('the pane shows limits and context on every surface', async ($, on) => {
 
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect((await ui.find({ type: 'Text', text: /5-hour/ }))?.text).toBe('5-hour limit')
-    expect((await ui.find({ type: 'Text', text: /Weekly/ }))?.text).toBe('Weekly · all models')
-    expect((await ui.find({ type: 'Text', text: /^42% used/ }))?.text).toBe('42% used')
-    expect((await ui.find({ type: 'Text', text: /^Resets/ }))?.text).toMatch(/^Resets .+\(in /)
-    expect((await ui.find({ type: 'Text', text: /^Context/ }))?.text).toBe('Context: 25%')
-    expect((await ui.find({ type: 'Text', text: /Cost/ }))?.text).toBe('Cost (API-price estimate): $1.50')
-    expect((await ui.find({ type: 'Text', text: /^opus-5-5/ }))?.text).toContain('1 req')
-    expect((await ui.find({ type: 'Text', text: /^haiku-5-5/ }))?.text).toContain('1 req')
-    expect((await ui.find({ type: 'Text', text: /cache 90\.0%/ }))?.text).toContain('in 100 · out 100')
+    const text = async (match: RegExp) => (await ui.find({ type: 'Text', text: match }))?.text
+    expect(await text(/^5-hour/)).toBe('5-hour limit')
+    expect(await text(/^Weekly · /)).toBe('Weekly · all models')
+    expect(await text(/^42%/)).toBe(surface === 'terminal' ? '42% used' : '42%')
+    expect(await text(/^Resets/)).toMatch(/^Resets /)
+    expect(await text(/of 200k$/)).toBe('50k of 200k')
+    expect(await text(/^25% full/)).toBe('25% full')
+    expect(await text(/API prices/)).toBe('About $1.50 at API prices')
+    expect(await text(/^Cache hit/)).toBe('Cache hit 90.0%')
+    expect(await text(/^opus-5-5$/)).toBe('opus-5-5')
+    expect(await text(/^1 req/)).toBe('1 req · 50%')
+    expect(await text(/^Last 7 days/)).toBe('Last 7 days')
+    expect(await text(/^Today$/)).toBe('Today')
+    // weekly went 4% -> 7% today; the 4% from before is on no day
+    expect(await text(/^Before tracking/)).toBe('Before tracking: 4% this week, day unknown')
+    // opus + haiku, 100 each
+    if (surface === 'terminal') expect(await text(/200 out/)).toBe('██████░░░░ 3% · 200 out')
+    else expect(await text(/^3%$/)).toBe('3%')
+    const drawings = await ui.findAll({ type: 'Svg' })
+    expect(drawings.length > 0).toBe(surface !== 'terminal')
     await ui.unmount()
   }
 
-  const band = await $.ui.mount({
-    plugin: 'usage-monitor',
-    surface: 'desktop',
-    component: 'AbovePrompt',
-    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 4, bodyColumns: 80 },
-  } as never)
-  const capsule = (await band.find({ key: 'capsule' }))?.text
-  expect(capsule).toContain('○ idle')
+  // Details open and close, and hold the long figures.
   const full = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect((await full.find({ type: 'Text', text: /^Cache hit/ }))?.text).toBe('Cache hit: 90.0%')
-  expect((await full.find({ type: 'Text', text: /read 90/ }))?.text).toContain('read 90 · written 0 · uncached 10')
-  expect((await full.find({ type: 'Text', text: /^Last 7 days/ }))?.text).toBe('Last 7 days')
-  expect((await full.find({ type: 'Text', text: /^Today$/ }))?.text).toBe('Today')
-  // opus + haiku, 100 each: 200 on a 200 scale, 180 of 200 input read from cache
-  // weekly went 4% -> 7%: 3% today on a 5% bar; plus today's tokens and cache
-  expect((await full.find({ type: 'Text', text: /^█+░* 3%/ }))?.text).toBe('██████░░░░ 3% · 200 out · cache 90.0%')
-  expect((await full.find({ type: 'Text', text: /^Sun|^Mon|^Tue|^Wed|^Thu|^Fri|^Sat/ }))?.text).toMatch(/^\w{3}$/)
-  expect((await full.find({ type: 'Text', text: /^░{10} –$/ }))?.text).toBe('░░░░░░░░░░ –')
-  expect((await full.find({ type: 'Text', text: /opus-5-5: / }))?.text).toContain('opus-5-5: 1 req · in 100 · out 100')
+  expect(await full.find({ type: 'Text', text: /^Input: / })).toBeUndefined()
+  await full.press({ key: 'details' })
+  expect((await full.find({ type: 'Text', text: /^Input: / }))?.text).toBe('Input: cache read 90 · written 0 · uncached 10')
+  expect((await full.find({ type: 'Text', text: /^opus-5-5: in/ }))?.text).toContain('in 100 · out 100 · cache 90.0%')
+  await full.press({ key: 'details' })
+  expect(await full.find({ type: 'Text', text: /^Input: / })).toBeUndefined()
   await full.unmount()
-  // 100 output tokens over the whole request (2-3 clock reads of 1s), not over the visible tail.
-  expect(capsule).toContain('⏱ 1.0s')
-  const tps = Number(/⚡(\d+) t\/s/.exec(capsule ?? '')?.[1])
-  expect(tps >= 25 && tps <= 50).toBe(true)
-  expect(capsule).toContain('◑ 5h 42%')
-  expect(capsule).toContain('◔ 7d 7%')
-  expect(capsule).toContain('◔ ctx 25%')
-  const busy = await $.ui.mount({
-    plugin: 'usage-monitor',
-    surface: 'desktop',
-    component: 'AbovePrompt',
-    props: { hasSurvey: false, isCollapsed: false, isWorking: true, maxRows: 4, bodyColumns: 80 },
-  } as never)
-  expect((await busy.find({ key: 'capsule' }))?.text).toMatch(/[◐◓◑◒] 1 active/) // spinner frame while working
-  await busy.unmount()
-  expect((await band.find({ key: 'usage' }))?.text).toBe('📊 Usage →')
-  await band.press({ key: 'usage' })
-  expect(isOpen).toBe(false)
-  await band.unmount()
 
-  const widget = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, placement: 'widget' } })
-  expect((await widget.find({ type: 'Text', text: /^5h/ }))?.text).toBe('5h ███░░░░░ 42% used')
-  await widget.unmount()
+  const band = (surface: 'terminal' | 'desktop', isWorking: boolean, bodyColumns: number) =>
+    $.ui.mount({
+      plugin: 'usage-monitor',
+      surface,
+      component: 'AbovePrompt',
+      props: { hasSurvey: false, isCollapsed: false, isWorking, maxRows: 4, bodyColumns },
+    } as never)
+  const textOf = async (surface: 'terminal' | 'desktop', isWorking: boolean, bodyColumns: number) => {
+    const ui = await band(surface, isWorking, bodyColumns)
+    const text = (await ui.find({ key: 'capsule' }))?.text ?? ''
+    await ui.unmount()
+    return text
+  }
+  const wide = await textOf('terminal', false, 140)
+  expect(wide).toContain('○ idle')
+  // 100 output tokens over the whole request (2-3 clock reads of 1s), not over the visible tail.
+  const tps = Number(/(\d+) t\/s/.exec(wide)?.[1])
+  expect(tps >= 25 && tps <= 50).toBe(true)
+  expect(wide).toContain('first 1.0s')
+  expect(wide).toContain('◑ 5h 42%')
+  expect(wide).toContain('◔ 7d 7%')
+  expect(wide).toContain('◔ ctx 25%')
+  expect(await textOf('terminal', true, 140)).toMatch(/[◐◓◑◒] 1 active/)
+  // Less room: the least needed goes first, and what is left fits.
+  const narrow = await textOf('terminal', false, 60)
+  expect(narrow).toContain('5h 42%')
+  expect(narrow).toContain('ctx 25%')
+  expect(narrow.includes('first')).toBe(false)
+  expect([...narrow].length <= 60).toBe(true)
+  const desk = await textOf('desktop', false, 140)
+  expect(desk).toContain('5h 42%')
+
+  const live = await band('desktop', true, 140)
+  expect((await live.find({ type: 'Svg' }))?.props).toMatchObject({ alt: 'Working' })
+  expect((await live.find({ key: 'usage' }))?.text).toBe('📊 Usage →')
+  await live.press({ key: 'usage' })
+  expect(isOpen).toBe(false)
+  await live.unmount()
+
+  for (const [surface, text] of [['desktop', '5h 42% used'], ['terminal', '5h ███░░░░░ 42% used']] as const) {
+    const mini = await $.ui.mount({ ...PANE, surface, props: { ...PANE.props, placement: 'widget' } })
+    expect((await mini.find({ type: 'Text', text: /^5h/ }))?.text).toBe(text)
+    await mini.unmount()
+  }
+})
+
+test('drawings: the same figures give the same drawing, and motion only where one changed', () => {
+  expect(ringSvg(20, 42, 'green', 96, 55)).toBe(ringSvg(20, 42, 'green', 96, 55))
+  expect(ringSvg(20, 42, 'green', 96)).toContain('@keyframes')
+  expect(ringSvg(42, 42, 'green', 96).includes('@keyframes')).toBe(false)
+  expect(barSvg(10, 10, 'blue', 8).includes('@keyframes')).toBe(false)
+  expect(dotSvg(false).includes('@keyframes')).toBe(false)
+  // Whatever moves is still for a person who asked for reduced motion.
+  for (const moving of [ringSvg(1, 2, 'red', 16), barSvg(1, 2, 'red', 8, 90), sparkSvg([1, 2]) ?? '', dotSvg(true)]) {
+    expect(moving).toContain('prefers-reduced-motion')
+  }
+  expect(ringSvg(0, 250, 'red', 96)).toBe(ringSvg(0, 100, 'red', 96)) // a spend limit can pass 100
+  expect(ringSvg(0, 0, 'green', 96).includes('class="f"')).toBe(false) // no dot for an empty ring
+  expect(sparkSvg([70])).toBeUndefined()
+  expect(sparkText([10, 80])).toBe('▁█')
+  const parts = [{ cols: 10, rank: 0 }, { cols: 10, rank: 2 }, { cols: 10, rank: 1 }]
+  expect(fit(parts, 36, 3)).toEqual(parts)
+  expect(fit(parts, 35, 3).map(p => p.rank)).toEqual([0, 1])
+  expect(fit(parts, 1, 3).map(p => p.rank)).toEqual([0]) // the first need stays, whatever the room
+})
+
+test('even pace: how much of the window has gone', () => {
+  const now = Date.parse('2026-01-05T12:00:00Z')
+  expect(evenPace({ kind: 'five_hour', percentUsed: 1, resetsAt: '2026-01-05T14:30:00Z' }, now)).toBe(50)
+  expect(evenPace({ kind: 'five_hour', percentUsed: 1, resetsAt: '2026-01-05T11:00:00Z' }, now)).toBeUndefined() // over
+  expect(evenPace({ kind: 'spend_limit', percentUsed: 1, resetsAt: '2026-01-05T14:30:00Z' }, now)).toBeUndefined()
+})
+
+test('subagents are followed while they run and a moment after', () => {
+  const a = { id: 'a', description: 'Find callers', type: 'Explore', status: 'running', model: 'claude-haiku-5-5', startTime: 1000, tokenCount: 20_000, contextWindowSize: 200_000 }
+  const one = follow([], [a], 5000)
+  expect(one).toMatchObject([{ task: 'Find callers', state: 'running', pct: 10, from: 0, seenAt: 5000 }])
+  const two = follow(one, [{ ...a, tokenCount: 60_000 }], 10_000)
+  expect(two).toMatchObject([{ pct: 30, from: 10 }])
+  expect(follow(two, [{ ...a, tokenCount: 60_000 }], 15_000)).toMatchObject([{ pct: 30, from: 10 }]) // unchanged: same bar
+  const ended = follow(two, [{ ...a, status: 'completed', tokenCount: 60_000 }], 15_000)
+  expect(ended).toMatchObject([{ state: 'done', seenAt: 15_000 }])
+  const later = follow(ended, [{ ...a, status: 'completed' }], 30_000)
+  expect(later).toMatchObject([{ state: 'done', seenAt: 15_000 }])
+  expect(follow(later, [{ ...a, status: 'completed' }], 35_000)).toEqual([])
+  expect(follow([], [{ ...a, status: 'completed' }], 5000)).toEqual([]) // ended before we looked
+  expect(follow(one, [{ ...a, status: 'failed' }], 6000)).toMatchObject([{ state: 'failed' }])
+  expect([elapsed(9000), elapsed(95_000), elapsed(3_720_000)]).toEqual(['9s', '1m 35s', '1h 2m'])
+})
+
+test('versions: read strictly, compared by number', () => {
+  expect(versionIn('{"version":"0.10.2"}')).toBe('0.10.2')
+  for (const bad of ['404: Not Found', '{}', 'null', '{"version":2}', '{"version":"1.0.0; rm -rf"}']) {
+    expect(versionIn(bad)).toBeUndefined()
+  }
+  expect([isNewer('0.10.0', '0.9.9'), isNewer('0.1.2', '0.1.2'), isNewer('0.1.1', '0.1.2')]).toEqual([true, false, false])
 })
 
 // Several sessions on one $.store: one plugin instance stands in for them, each session.start storing
 // the reading that session holds. `rival` runs once, between a read and its write, as another session.
 const sessions = (on: On, stored: Record<string, unknown>) => {
-  const at = new Date(2026, 0, 5, 12).getTime()
   const db = new Map(Object.entries(stored).map(([key, value]) => [key, { value, version: 1 }]))
+  const clock = mock.clock(on, { now: new Date(2026, 0, 5, 12).getTime() })
   const world = {
+    clock,
     limits: [] as { kind: string; percentUsed: number; resetsAt?: string }[],
     rival: undefined as (() => void) | undefined,
     isLocked: false,
     context: { window: 200000, tokens: 1, percent: 1 },
     compactAt: undefined as number | undefined,
+    agents: [] as unknown[],
+    fetched: [] as string[],
+    published: '0.0.1' as string | undefined, // undefined: offline
+    ran: [] as string[],
+    updatePrints: undefined as string | undefined, // undefined: there is no `claude` to run
     get: (key: string) => db.get(key)?.value,
     put: (key: string, value: unknown) => void db.set(key, { value, version: (db.get(key)?.version ?? 0) + 1 }),
   }
   on('command.register', () => ({ value: { command: 'usage-monitor' } }))
   on('ui.status', () => ({ value: undefined }))
-  on('clock.now', () => ({ value: at }))
-  on('clock.every', () => ({ value: undefined }) as never)
+  on('agent.list', () => ({ value: world.agents }) as never)
+  on('fs.read', () => ({ value: '{"version":"0.2.0"}' }) as never)
+  on('http.fetch', (_, e) => {
+    world.fetched.push(e.url)
+    if (!world.published) return { deny: 'offline' }
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ version: world.published }) } } as never
+  })
+  on('process.run', (_, e) => {
+    if (e.argv[0] !== 'claude' || world.updatePrints === undefined) return { deny: 'no such program' }
+    world.ran.push(e.argv.join(' '))
+    return { value: { exitCode: 0, stdout: world.updatePrints, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.end', (_, e) => ({ sessionId: e.sessionId }))
   on('session.usage', (_, e) => {
-    const breakdown = e.breakdown && world.compactAt ? { rawMaxTokens: world.compactAt } : undefined
+    const breakdown = e.breakdown && world.compactAt ? { rawMaxTokens: world.compactAt, autoCompactThreshold: world.compactAt - 33_000 } : undefined
     return { value: { startedAt: 0, context: { ...world.context, breakdown }, rateLimits: world.limits } } as never
   })
   on('session.measure', (_, e) => ({ changed: e.changed }))
@@ -372,17 +465,132 @@ test('context fills the auto-compact window, not the model one', async ($, on) =
   await $.session.start(START)
   const texts = async () => {
     const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
-    const found = [await pane.find({ type: 'Text', text: /^Context/ }), await pane.find({ type: 'Text', text: / tokens$/ })]
+    const found = [await pane.find({ type: 'Text', text: / of \S+k$| of \S+M$/ }), await pane.find({ type: 'Text', text: /% full/ })]
     await pane.unmount()
     return found.map(t => t?.text)
   }
-  expect(await texts()).toEqual(['Context: 29%', '116.0k / 400.0k tokens'])
+  expect(await texts()).toEqual(['116k of 400k', '29% full · compacts at 367k'])
   // The compact window is turned off mid-session: the next reply's measurement picks that up.
   world.compactAt = 1_000_000
   await $.session.measure({ context: world.context, rateLimits: [], changed: ['context'] })
-  expect(await texts()).toEqual(['Context: 12%', '116.0k / 1.0M tokens'])
+  expect(await texts()).toEqual(['116k of 1M', '12% full · compacts at 967k'])
   // No breakdown to read: the model's window, as before.
   world.compactAt = undefined
   await $.session.measure({ context: world.context, rateLimits: [], changed: ['context'] })
-  expect(await texts()).toEqual(['Context: 12%', '116.0k / 1.0M tokens'])
+  expect(await texts()).toEqual(['116k of 1M', '12% full'])
+})
+
+test('the 15 s refresh redraws the very same gauges, and a change moves only what changed', async ($, on) => {
+  const world = sessions(on, {})
+  world.limits = [{ kind: 'five_hour', percentUsed: 42, resetsAt: '2099-01-01T00:00:00Z' }, ...week(10, '2099-01-01T00:00:00Z')]
+  await $.session.start(START)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const drawings = async () => (await ui.findAll({ type: 'Svg' })).map(x => (x.props as { source: string }).source)
+  const first = await drawings()
+  await world.clock.advance(15_000)
+  expect(await drawings()).toEqual(first)
+  world.limits = [{ kind: 'five_hour', percentUsed: 50, resetsAt: '2099-01-01T00:00:00Z' }, ...week(10, '2099-01-01T00:00:00Z')]
+  await world.clock.advance(15_000)
+  const third = await drawings()
+  expect(third.length).toBe(first.length)
+  expect(third.filter((x, i) => x !== first[i]).length).toBe(1)
+  await ui.unmount()
+})
+
+test('running subagents show in the pane and count in the capsule', async ($, on) => {
+  const world = sessions(on, {})
+  await $.session.start(START)
+  world.agents = [
+    { id: 'a', description: 'Find the callers', type: 'Explore', status: 'running', taskStatus: 'running', model: 'claude-haiku-5-5', startTime: world.clock.now() - 33_000, tokenCount: 41_000, contextWindowSize: 200_000, cost: { usd: 0.12 } },
+  ]
+  await world.clock.advance(5_000)
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    const text = async (match: RegExp) => (await ui.find({ type: 'Text', text: match }))?.text
+    expect(await text(/running$/)).toBe('1 running')
+    expect(await text(/^Find/)).toBe('Find the callers')
+    expect(await text(/^38s/)).toBe('38s')
+    expect(await text(/^Explore/)).toBe('Explore, haiku-5-5')
+    expect(await text(/^41k/)).toBe('41k tokens · $0.12')
+    await ui.unmount()
+  }
+  world.agents = [{ ...(world.agents[0] as object), status: 'completed', taskStatus: 'completed' }]
+  await world.clock.advance(5_000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ type: 'Text', text: /^Done$/ }))?.text).toBe('Done')
+  await world.clock.advance(20_000)
+  expect(await ui.find({ type: 'Text', text: /^Subagents$/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('update notice: asked once a day for all sessions, and the button updates', async ($, on) => {
+  const world = sessions(on, {})
+  world.published = '0.3.0'
+  world.updatePrints = 'updated from 0.2.0 to 0.3.0'
+  await $.session.start(START)
+  await world.clock.settle()
+  await $.session.start(START) // another session, the same day
+  await world.clock.settle()
+  expect(world.fetched).toEqual(['https://raw.githubusercontent.com/knot2006/claude-usage-monitor/main/.claude-plugin/plugin.json'])
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const text = async (match: RegExp) => (await ui.find({ type: 'Text', text: match }))?.text
+  expect(await text(/is available/)).toBe('Version 0.3.0 is available')
+  expect(await text(/^You have/)).toBe('You have 0.2.0')
+  await ui.press({ key: 'update' })
+  expect(world.ran).toEqual(['claude plugin marketplace update claude-usage-monitor', 'claude plugin update usage-monitor@claude-usage-monitor'])
+  expect(await text(/^Updated/)).toBe('Updated to 0.3.0')
+  expect(await ui.find({ key: 'update' })).toBeUndefined()
+  await ui.unmount()
+  world.put('release', { at: world.clock.now() - 86400e3, latest: '0.3.0' }) // the last look was a day ago
+  await $.session.start(START)
+  await world.clock.settle()
+  expect(world.fetched.length).toBe(2)
+})
+
+test('update notice: where the button cannot update, the commands are shown', async ($, on) => {
+  const world = sessions(on, {})
+  world.published = '0.3.0'
+  await $.session.start(START)
+  await world.clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'update' })
+  expect((await ui.find({ type: 'Text', text: /^claude plugin update/ }))?.text).toBe('claude plugin update usage-monitor@claude-usage-monitor')
+  await ui.unmount()
+})
+
+test('update notice: nothing newer, no notice; switched off, no request', async ($, on) => {
+  const world = sessions(on, {})
+  await $.session.start(START)
+  await world.clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ key: 'update' })).toBeUndefined()
+  await ui.unmount()
+  expect(world.fetched.length).toBe(1)
+})
+
+test('update notice: off', { options: { checkForUpdates: false } }, async ($, on) => {
+  const world = sessions(on, { release: { at: 0, latest: '9.9.9' } })
+  await $.session.start(START)
+  await world.clock.settle()
+  expect(world.fetched).toEqual([])
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ key: 'update' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('update notice: a failed look is tried again after an hour, and a -p run does not look', async ($, on) => {
+  const world = sessions(on, {})
+  world.published = undefined
+  await $.session.start({ ...START, isInteractive: false })
+  await world.clock.settle()
+  expect(world.fetched.length).toBe(0)
+  await $.session.start(START)
+  await world.clock.settle()
+  await $.session.start(START)
+  await world.clock.settle()
+  expect(world.fetched.length).toBe(1)
+  world.published = '0.3.0'
+  await world.clock.advance(3600e3)
+  expect(world.fetched.length).toBe(2)
+  expect(world.get('release')).toMatchObject({ latest: '0.3.0' })
 })

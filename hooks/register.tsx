@@ -2,13 +2,18 @@ import { atom, read, update } from 'claude-code'
 import type {
   EngineInterface,
   Register,
-  RenderChildren,
   SessionContextUsage,
   SessionCost,
   SessionRateLimit,
 } from 'claude-code'
 
-import type { Days, DayStat, ModelStat, Speed, Usage } from '../types'
+import type { Days, DayStat, Glide, ModelStat, Release, Speed, Teammate, Usage } from '../types'
+import type { Host } from './format'
+import { dayKey, detectFormat, hitPct, lastDays, niceCeil, setFormat, weekday } from './format'
+import { follow } from './team'
+import { DAY_MS, isNewer, LATEST_URL, UPDATE_COMMANDS, versionIn } from './update'
+import type { Ui } from './view'
+import { capsule, pane, widget } from './view'
 
 const PANE = 'usage-monitor'
 const usage = atom({ plugin: 'usage-monitor', key: 'usage' } as const, null, { shape: 'usage-2' })
@@ -18,66 +23,18 @@ const models = atom({ plugin: 'usage-monitor', key: 'models' } as const, {} as R
   shape: 'models-2', // -2: drops the inflated speeds the -1 timing stored
 })
 const tick = atom({ plugin: 'usage-monitor', key: 'tick' } as const, 0)
-const agents = atom({ plugin: 'usage-monitor', key: 'agents' } as const, 0)
+const team = atom({ plugin: 'usage-monitor', key: 'team' } as const, [] as Teammate[], { shape: 'team-1' })
+const glides = atom({ plugin: 'usage-monitor', key: 'glides' } as const, {} as Record<string, Glide>, { shape: 'glides-1' })
+const speeds = atom({ plugin: 'usage-monitor', key: 'speeds' } as const, [] as number[], { shape: 'speeds-1' })
+const isDetailed = atom({ plugin: 'usage-monitor', key: 'isDetailed' } as const, false)
+const release = atom({ plugin: 'usage-monitor', key: 'release' } as const, { phase: 'idle' } as Release, { shape: 'release-1' })
 const REFRESH_MS = 15_000
-// Capsule flair: a spinner frame bumped while a reply streams, and colors graded by how good a
-// number is. Speed: Opus streams ~60-100 t/s, so under 30 is slow. First token: over 5 s is slow.
+const HOUR_MS = 3600e3
+const TEAM_MS = 5_000 // the engine reads a subagent's tokens about this often
+// The terminal's spinner, a frame bumped while a reply streams. Elsewhere the dot animates by itself.
 const spin = atom({ plugin: 'usage-monitor', key: 'spin' } as const, 0)
 const SPIN = '◐◓◑◒'
 const SPIN_MS = 300
-export const speedColor = (tps: number) => (tps >= 60 ? 'green' : tps >= 30 ? 'yellow' : 'red')
-export const ttftColor = (ms: number) => (ms < 2000 ? 'green' : ms < 5000 ? 'yellow' : 'red')
-const WINDOW_MS: Record<string, number> = { five_hour: 5 * 3600e3, seven_day: 7 * 86400e3 }
-
-// Pace over the current window so far: % used / hours since the window opened (resetsAt - length).
-// shortcut: window average, not recent pace; a burst after a quiet start reads low. Upgrade: keep samples.
-export const burn = (pct: number, resetsAt: string, kind: string, now: number) => {
-  const len = WINDOW_MS[kind]
-  if (!len) return undefined
-  const end = Date.parse(resetsAt)
-  const elapsed = now - (end - len)
-  if (elapsed < 10 * 60e3 || pct <= 0) return undefined // too early to call a pace
-  const perHour = pct / (elapsed / 3600e3)
-  const outAt = now + ((100 - pct) / perHour) * 3600e3
-  return { perHour, outAt: outAt < end ? outAt : undefined }
-}
-// The system's date/time format. The mod runtime defaults to en-US, so session.start reads the OS
-// setting:
-//   Windows  regional settings: LocaleName, and sShortTime for 12/24 h
-//   macOS    `defaults read -g AppleLocale` (apps started from the Dock often have no LANG),
-//            AppleICUForce24HourTime / AppleICUForce12HourTime for the 12/24 h switch
-//   Linux    LC_ALL / LC_TIME / LANG
-// Each step that fails falls through to the environment, then to the runtime default.
-type Fmt = { locale?: string; hour12?: boolean; hour2?: boolean } // hour2: leading zero (Windows "HH")
-let fmt: Fmt = {}
-export const parseWindowsIntl = (regOut: string): Fmt => {
-  const val = (name: string) => new RegExp(`^\\s*${name}\\s+REG_SZ\\s+(.+?)\\s*$`, 'm').exec(regOut)?.[1]
-  const short = val('sShortTime')
-  return {
-    locale: val('LocaleName'),
-    hour12: short ? !/H/.test(short) : undefined,
-    hour2: short ? /HH|hh/.test(short) : undefined,
-  }
-}
-// "pl_PL.UTF-8", "de_DE@euro", macOS "pl_PL@rg=plzzzz" -> "pl-PL"; "C" / "POSIX" mean no locale.
-export const posixLocale = (v?: string) => {
-  const tag = v?.trim().split(/[.@]/)[0]?.replace(/_/g, '-')
-  return tag && tag !== 'C' && tag !== 'POSIX' ? tag : undefined
-}
-// A tag this runtime can format with, or undefined (an invalid tag makes Intl throw).
-export const usableLocale = (tag?: string) => {
-  try {
-    return tag && Intl.DateTimeFormat.supportedLocalesOf([tag]).length ? tag : undefined
-  } catch {
-    return undefined
-  }
-}
-// The OS calls detectFormat needs, as plain functions so tests can fake each OS.
-export type Host = {
-  os: string // `uname` sysname: Windows_NT, Darwin, Linux
-  run: (argv: string[]) => Promise<string | undefined> // stdout on exit 0, else undefined
-  env: { LC_ALL?: string; LC_TIME?: string; LANG?: string }
-}
 const hostOf = async ($: EngineInterface): Promise<Host> => ({
   os: (await $.session.machine()).sysname,
   run: async argv => {
@@ -91,45 +48,6 @@ const hostOf = async ($: EngineInterface): Promise<Host> => ({
   // $.env.get takes literal names only, so the three are read up front.
   env: { LC_ALL: await $.env.get('LC_ALL'), LC_TIME: await $.env.get('LC_TIME'), LANG: await $.env.get('LANG') },
 })
-export const detectFormat = async ({ os, run, env }: Host): Promise<Fmt> => {
-  let found: Fmt = {}
-  if (os.startsWith('Windows')) {
-    found = parseWindowsIntl((await run(['reg', 'query', 'HKCU\\Control Panel\\International'])) ?? '')
-  } else if (os === 'Darwin') {
-    const force24 = await run(['defaults', 'read', '-g', 'AppleICUForce24HourTime'])
-    const force12 = await run(['defaults', 'read', '-g', 'AppleICUForce12HourTime'])
-    found = {
-      locale: posixLocale(await run(['defaults', 'read', '-g', 'AppleLocale'])),
-      hour12: force24 === '1' ? false : force12 === '1' ? true : undefined,
-    }
-  }
-  if (!usableLocale(found.locale)) {
-    found.locale = posixLocale(env.LC_ALL || env.LC_TIME || env.LANG)
-  }
-  // Keep a locale only if this runtime has data for it; hour12 alone still applies.
-  return { locale: usableLocale(found.locale), hour12: found.hour12, hour2: found.hour2 }
-}
-export const timeStr = (ms: number, f: Fmt = fmt) =>
-  new Date(ms).toLocaleTimeString(f.locale, {
-    hour: f.hour2 ? '2-digit' : 'numeric',
-    minute: '2-digit',
-    hour12: f.hour12,
-  })
-export const weekday = (ms: number, f: Fmt = fmt) => new Date(ms).toLocaleDateString(f.locale, { weekday: 'short' })
-const clockTime = (ms: number) => timeStr(ms)
-
-export const dayKey = (ms: number) => {
-  const d = new Date(ms)
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-}
-// Noon of the last n local days, oldest first. Calendar steps, not 24 h ones: the day the clocks go
-// back is 25 h long, so stepping by hours listed it twice.
-export const lastDays = (now: number, n: number) => {
-  const d = new Date(now)
-  return Array.from({ length: n }, (_, i) =>
-    new Date(d.getFullYear(), d.getMonth(), d.getDate() - (n - 1 - i), 12).getTime(),
-  )
-}
 
 // Read-modify-write on a $.store key that other sessions write too: the write lands only if nobody
 // wrote since the read, else read again. `fn` returns the new value, or undefined to leave it.
@@ -166,22 +84,6 @@ const flush = async ($: EngineInterface, now: number) => {
   }
 }
 
-export const niceCeil = (n: number) => {
-  if (n <= 0) return 1
-  const p = 10 ** Math.floor(Math.log10(n))
-  return ([1, 2, 5, 10].find(f => f * p >= n) ?? 10) * p
-}
-// Cache hit over token buckets, one decimal; undefined with no input.
-export const hitPct = (rows: { input: number; cacheRead: number; cacheWrite: number }[]) => {
-  const all = rows.reduce((n, r) => n + r.input + r.cacheRead + r.cacheWrite, 0)
-  const read = rows.reduce((n, r) => n + r.cacheRead, 0)
-  return all ? (read / all) * 100 : undefined
-}
-export const hit = (rows: { input: number; cacheRead: number; cacheWrite: number }[]) => {
-  const p = hitPct(rows)
-  return p === undefined ? undefined : `${p.toFixed(1)}%`
-}
-
 const add = (a: DayStat | undefined, b: DayStat): DayStat => ({
   requests: (a?.requests ?? 0) + b.requests,
   input: (a?.input ?? 0) + b.input,
@@ -192,52 +94,59 @@ const add = (a: DayStat | undefined, b: DayStat): DayStat => ({
 
 const refresh = async ($: EngineInterface) => {
   await store($, await $.session.usage(), false)
-  const running = (await $.agent.list()).filter(a => a.taskStatus === 'running').length
-  await update($, agents, () => running)
   await flush($, await $.clock.now())
   await update($, tick, n => n + 1)
 }
 
-const shortModel = (id: string) => id.replace(/^claude-/, '').replace(/-\d{8}$/, '')
-
-// Names as Claude's own "Plan usage limits" popover writes them.
-const NAMES: Record<string, string> = {
-  five_hour: '5-hour limit',
-  seven_day: 'Weekly · all models',
-  spend_limit: 'Spend limit',
-}
-const SHORT: Record<string, string> = { five_hour: '5h', seven_day: '7d' }
-
-export const bar = (pct: number, width = 20) => {
-  const full = Math.round((Math.min(100, Math.max(0, pct)) / 100) * width)
-  return '█'.repeat(full) + '░'.repeat(width - full)
+const followTeam = async ($: EngineInterface) => {
+  const list = await $.agent.list()
+  const prev = await read($, team)
+  if (!prev.length && !list.some(a => a.status !== 'completed')) return
+  const next = follow(prev, list, await $.clock.now())
+  if (JSON.stringify(next) !== JSON.stringify(prev)) await update($, team, () => next)
 }
 
-export const until = (iso: string | undefined, now: number) => {
-  if (!iso) return ''
-  const mins = Math.max(0, Math.round((Date.parse(iso) - now) / 60000))
-  const d = Math.floor(mins / 1440)
-  const h = Math.floor((mins % 1440) / 60)
-  const m = mins % 60
-  return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`
+// Whether a newer version is out. All sessions share one question a day: whoever claims the 'release' key
+// asks GitHub, for the public plugin.json and with nothing about the person in the request. The claim
+// itself lasts an hour; only an answer settles the day, so a session that ends mid-question or is
+// offline doesn't use it up.
+type Asked = { at: number; latest?: string }
+const checkRelease = async ($: EngineInterface) => {
+  const mine = versionIn(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`))
+  if (!mine) return
+  const now = await $.clock.now()
+  let isMyTurn = false
+  await change<Asked>($, 'release', cur => {
+    isMyTurn = !cur || now - cur.at >= DAY_MS
+    return isMyTurn ? { ...cur, at: now - DAY_MS + HOUR_MS } : undefined
+  })
+  if (isMyTurn) {
+    const r = await $.http.fetch(LATEST_URL, { timeoutMs: 10_000 }).catch(() => undefined)
+    const latest = r?.ok ? versionIn(r.text) : undefined
+    if (latest) await change<Asked>($, 'release', () => ({ at: now, latest }))
+  }
+  const latest = ((await $.store.get('release')) as Asked | undefined)?.latest
+  const next = latest && isNewer(latest, mine) ? latest : undefined
+  await update($, release, r => (r.mine === mine && r.latest === next ? r : { mine, latest: next, phase: 'idle' as const }))
 }
 
-// Limits show what is used, as Claude's own popover does.
-export const used = (pct: number) => `${Math.round(pct)}% used`
-
-// "Resets at 12:50 PM" today, "Resets Fri 7:00 AM" another day: the popover's wording, local time.
-export const resetsLabel = (iso: string, now: number, f: Fmt = fmt) => {
-  const at = Date.parse(iso)
-  const time = timeStr(at, f)
-  const isToday = new Date(at).toDateString() === new Date(now).toDateString()
-  return isToday ? `Resets at ${time}` : `Resets ${weekday(at, f)} ${time}`
+// The Update button: Claude Code's own update commands. The new version runs from the next start.
+const runUpdate = async ($: EngineInterface) => {
+  const { latest } = await read($, release)
+  if (!latest) return
+  await update($, release, r => ({ ...r, phase: 'running' as const }))
+  let isDone = false
+  try {
+    for (const argv of UPDATE_COMMANDS) {
+      const r = await $.process.run(argv, { timeoutMs: 120_000 })
+      if (r.exitCode !== 0) break
+      isDone = `${r.stdout}${r.stderr}`.includes(latest) // the second one names the version it is at now
+    }
+  } catch {
+    isDone = false // no `claude` on the PATH: the pane shows the commands
+  }
+  await update($, release, r => ({ ...r, phase: isDone ? ('done' as const) : ('failed' as const) }))
 }
-// Color coding after usage-pulse's default theme (github.com/NoobyGains/usage-pulse; scheme only,
-// no code taken): usage green < 50, yellow < 80, red from 80; empty bar parts dim.
-export const colorFor = (pct: number) => (pct >= 80 ? 'red' : pct >= 50 ? 'yellow' : 'green')
-// Cache hit is the other way round, high is good: green from 70, yellow from 40, red below.
-export const cacheColor = (pct: number) => (pct >= 70 ? 'green' : pct >= 40 ? 'yellow' : 'red')
-const k = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : `${n}`)
 
 type Figures = { context: SessionContextUsage; rateLimits: SessionRateLimit[]; cost?: SessionCost }
 
@@ -246,29 +155,48 @@ type Figures = { context: SessionContextUsage; rateLimits: SessionRateLimit[]; c
 // estimates it locally and sends nothing.
 const compactWindow = async ($: EngineInterface) => {
   try {
-    return (await $.session.usage({ breakdown: 'summary' })).context.breakdown?.rawMaxTokens
+    const b = (await $.session.usage({ breakdown: 'summary' })).context.breakdown
+    return b?.rawMaxTokens ? { window: b.rawMaxTokens, compactAt: b.autoCompactThreshold } : undefined
   } catch {
     return undefined
   }
+}
+
+// Gauges play from what they showed to what they show; the same figure again leaves them be.
+const glide = (cur: Record<string, Glide>, now: Record<string, number>) => {
+  const next = { ...cur }
+  let isMoved = false
+  for (const [id, pct] of Object.entries(now)) {
+    const to = Math.round(pct)
+    const was = cur[id]
+    if (was?.to === to) continue
+    isMoved = true
+    next[id] = { from: was?.to ?? 0, to, opened: was?.to ?? 0 }
+  }
+  return isMoved ? next : cur
 }
 
 // `isMeasured`: the context moved, so read the compaction window again. The 15 s timer keeps the last
 // one: a breakdown goes over the whole conversation, too much work for an idle tick.
 const store = async ($: EngineInterface, { context, rateLimits, cost }: Figures, isMeasured: boolean) => {
   const prev = await read($, usage)
-  const window =
+  const { window, compactAt } =
     prev && !isMeasured && prev.modelWindow === context.window
-      ? prev.window
-      : ((await compactWindow($)) || context.window)
+      ? prev
+      : ((await compactWindow($)) ?? { window: context.window, compactAt: undefined })
   const u: Usage = {
     limits: rateLimits.map(({ kind, percentUsed, resetsAt }) => ({ kind, percentUsed, resetsAt })),
     contextPercent: context.tokens === undefined ? context.percent : Math.min(100, (context.tokens / window) * 100),
     contextTokens: context.tokens,
     window,
     modelWindow: context.window,
+    compactAt,
     usd: cost?.usd,
   }
   await update($, usage, () => u)
+  const shown = Object.fromEntries(u.limits.map(l => [l.kind, l.percentUsed]))
+  if (u.contextPercent !== undefined) shown.context = u.contextPercent
+  await update($, glides, cur => glide(cur, shown))
   const week = u.limits.find(l => l.kind === 'seven_day')
   if (week) await recordWeekly($, week.percentUsed, week.resetsAt)
 }
@@ -310,19 +238,18 @@ const recordWeekly = async ($: EngineInterface, pct: number, resetsAt?: string) 
   })
 }
 
-// A ring that fills in quarters, like the agy capsule's gauges; any use shows the first quarter.
-export const ring = (pct: number) => '○◔◑◕●'[Math.min(4, Math.ceil((Math.max(0, pct) / 100) * 4))]
-
 const toggle = async ($: EngineInterface) => {
   if ((await $.ui.panes()).some(p => p.id === PANE)) {
     await $.ui.close({ id: PANE })
     return false
   }
+  // Opened by hand, so the pane's gauges fill from empty.
+  await update($, glides, cur => Object.fromEntries(Object.entries(cur).map(([id, g]) => [id, { ...g, opened: 0 }])))
   await $.ui.open({ id: PANE, title: 'Usage' })
   return true
 }
 
-export const register: Register = on => {
+export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'usage-monitor', description: 'Show or hide the usage pane' })
     $.ui.status(undefined) // clear the plain-text line an earlier version pinned
@@ -331,10 +258,15 @@ export const register: Register = on => {
     // Not awaited: a slow `reg` must not hold up the session; times redraw once it answers.
     void hostOf($)
       .then(detectFormat)
-      .then(async f => ((fmt = f), await update($, tick, n => n + 1)))
+      .then(async f => (setFormat(f), await update($, tick, n => n + 1)))
       .catch(() => {})
-    // agy polls every 6.5s idle; 15s is enough for countdowns, pace and the active count.
+    const isAsking = options.checkForUpdates !== false && e.isInteractive // a `-p` run shows no pane
+    if (!isAsking) await update($, release, () => ({ phase: 'idle' as const }))
+    else void checkRelease($).catch(() => {})
     $.clock.every(REFRESH_MS, () => void refresh($).catch(() => {}))
+    $.clock.every(TEAM_MS, () => void followTeam($).catch(() => {}))
+    // The question itself goes out once a day; this is for a session that stays open longer.
+    if (isAsking) $.clock.every(HOUR_MS, () => void checkRelease($).catch(() => {}))
     return next(e)
   })
 
@@ -348,94 +280,35 @@ export const register: Register = on => {
     text: (await toggle($)) ? 'Usage pane shown.' : 'Usage pane hidden.',
   }))
 
-  // agy-style capsule above the prompt: state │ speed │ first token │ context │ 5h │ 7d  [📊 Usage]
-  // Colored text, then a 📊 Usage Button that toggles the pane. Not one Button around it all: the desktop
-  // draws a button's children in one color, which lost every color code (and the status line
-  // takes plain text only).
+  // The capsule above the prompt, then a 📊 Usage Button that toggles the pane. Not one Button around it
+  // all: the desktop draws a button's children in one color.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const u = await read($, usage)
     if (!u || e.props.hasSurvey) return next(e)
-    const s = await read($, speed)
-    const { Box, Button, Text } = $.ui.resolve(e)
+    // By surface, not by whether the table has it: the terminal refuses the drawing, not the lookup.
+    const ui: Ui = e.surface === 'terminal' ? { ...$.ui.resolve(e), Svg: undefined } : $.ui.resolve(e)
+    const { Box, Button } = ui
     await read($, tick)
-    const now = await $.clock.now()
-    const sep = <Text dimColor>  │  </Text>
-    // agy's "● N active": this chat while it works, plus running subagents. The dot spins while
-    // text streams (turn.step bumps `spin`), so a live reply is visible at a glance.
-    const active = (e.props.isWorking ? 1 : 0) + (await read($, agents))
-    const frame = SPIN[(await read($, spin)) % SPIN.length]
-    const parts: RenderChildren[] = [
-      active ? (
-        <Text color="green" bold>
-          {frame} {active} active
-        </Text>
-      ) : (
-        <Text dimColor>○ idle</Text>
-      ),
-    ]
-    // Always drawn, "–" until a reply is timed, so the slot doesn't vanish after a reload.
-    parts.push(
-      sep,
-      <Text color="yellow">⚡</Text>,
-      s.lastTps === undefined ? (
-        <Text dimColor>–</Text>
-      ) : (
-        <Text color={speedColor(s.lastTps)} bold>
-          {Math.round(s.lastTps)}
-        </Text>
-      ),
-      <Text dimColor> t/s</Text>,
-      sep,
-      <Text dimColor>⏱ </Text>,
-      s.lastTtftMs === undefined ? (
-        <Text dimColor>–</Text>
-      ) : (
-        <Text color={ttftColor(s.lastTtftMs)} bold>
-          {(s.lastTtftMs / 1000).toFixed(1)}s
-        </Text>
-      ),
-    )
-    if (u.contextPercent !== undefined) {
-      const c = u.contextPercent
-      parts.push(
-        sep,
-        <Text color={colorFor(c)}>{ring(c)} </Text>,
-        // usage-pulse's "⚠ Context" at 90%+: compaction is close.
-        c >= 90 ? <Text color={colorFor(c)}>⚠ ctx </Text> : <Text dimColor>ctx </Text>,
-        <Text color={colorFor(c)} bold>
-          {Math.round(c)}%
-        </Text>,
-      )
-    }
-    for (const l of u.limits.filter(l => SHORT[l.kind])) {
-      parts.push(
-        sep,
-        <Text color={colorFor(l.percentUsed)}>{ring(l.percentUsed)} </Text>,
-        <Text dimColor>{SHORT[l.kind]} </Text>,
-        <Text color={colorFor(l.percentUsed)} bold>
-          {Math.round(l.percentUsed)}%
-        </Text>,
-      )
-      if (l.resetsAt && l.kind === 'five_hour') {
-        parts.push(<Text dimColor> ↻ {until(l.resetsAt, now)}</Text>)
-        const pace = burn(l.percentUsed, l.resetsAt, l.kind, now)
-        if (pace?.outAt) {
-          parts.push(
-            <Text color="red" bold>
-              {'  '}⚠ out {clockTime(pace.outAt)}
-            </Text>,
-          )
-        }
-      }
-    }
+    const running = (await read($, team)).filter(t => t.state === 'running').length
+    const drawn = capsule(ui, {
+      now: await $.clock.now(),
+      u,
+      s: await read($, speed),
+      glides: await read($, glides),
+      active: (e.props.isWorking ? 1 : 0) + running,
+      // Read on the terminal alone: elsewhere it would redraw the capsule three times a second for nothing.
+      frame: e.surface === 'terminal' ? (SPIN[(await read($, spin)) % SPIN.length] ?? '●') : '●',
+      release: await read($, release),
+      room: e.props.bodyColumns,
+    })
     return (
-      <Box key="capsule" flexDirection="row" alignItems="center">
-        <Text>{parts}</Text>
-        <Text>  </Text>
-        {/* A clear button at the end: colored text can't take a click, and a Button can't keep colors. */}
-        <Button key="usage" onPress={() => toggle($)}>
-          📊 Usage →
-        </Button>
+      <Box key="capsule" flexDirection="row" alignItems="center" gap={2}>
+        {drawn}
+        <Box flexShrink={0}>
+          <Button key="usage" onPress={() => toggle($)}>
+            📊 Usage →
+          </Button>
+        </Box>
       </Box>
     )
   })
@@ -494,6 +367,7 @@ export const register: Register = on => {
         }
       })
       if (e.agentId) return r
+      if (ms > 0) await update($, speeds, list => [...list, Math.round((u.output_tokens * 1000) / ms)].slice(-24))
       await update($, speed, s => ({
         lastTps: ms > 0 ? (u.output_tokens * 1000) / ms : s.lastTps,
         timedOut: s.timedOut + (ms > 0 ? u.output_tokens : 0),
@@ -509,184 +383,57 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text } = $.ui.resolve(e)
+    const ui: Ui = e.surface === 'terminal' ? { ...$.ui.resolve(e), Svg: undefined } : $.ui.resolve(e)
+    const { Text } = ui
     const u = await read($, usage)
-    const s = await read($, speed)
     await read($, tick)
-    const now = await $.clock.now()
-
     if (!u) return <Text dimColor>Waiting for the first reply…</Text>
-
-    // Minimized widget: one glanceable line per limit, no buttons (clicks may not reach it).
-    if (e.props.placement === 'widget') {
-      return (
-        <Box flexDirection="column">
-          {u.limits.length === 0 && <Text dimColor>Usage: waiting…</Text>}
-          {u.limits.map(l => (
-            <Text color={colorFor(l.percentUsed)}>
-              {SHORT[l.kind] ?? l.kind} {bar(l.percentUsed, 8)} {used(l.percentUsed)}
-            </Text>
-          ))}
-        </Box>
-      )
-    }
-
-    const pace = (pct: number, resetsAt: string, kind: string) => {
-      const p = burn(pct, resetsAt, kind, now)
-      if (!p) return null
-      return p.outAt ? (
-        <Text color="red">
-          Pace {p.perHour.toFixed(1)}%/h · runs out ~{clockTime(p.outAt)}
-        </Text>
-      ) : (
-        <Text dimColor>Pace {p.perHour.toFixed(1)}%/h · lasts until reset</Text>
-      )
-    }
-    // Cache hit colored the usage-pulse way (high is good).
-    const cacheTag = (rows: { input: number; cacheRead: number; cacheWrite: number }[]) => {
-      const p = hitPct(rows)
-      return p === undefined ? <Text dimColor>–</Text> : <Text color={cacheColor(p)}>{p.toFixed(1)}%</Text>
-    }
+    const moves = await read($, glides)
+    if (e.props.placement === 'widget') return widget(ui, u, moves)
 
     // History: 7 local days from $.store plus what this session hasn't flushed yet.
-    const days = ((await $.store.get('days')) ?? {}) as Days
+    const now = await $.clock.now()
+    const stored = ((await $.store.get('days')) ?? {}) as Days
     const weekly = ((await $.store.get(WEEKLY)) as Weekly | undefined)?.byDay ?? {}
     const unsaved = await read($, pending)
     const last7 = lastDays(now, 7).map((at, i) => {
       const key = dayKey(at)
-      const day = merge(days[key] ?? {}, i === 6 ? unsaved : {})
-      return { at, day, out: Object.values(day).reduce((n, d) => n + d.output, 0), pct: weekly[key] ?? 0 }
+      const rows = merge(stored[key] ?? {}, i === 6 ? unsaved : {})
+      return { key, at, rows, pct: weekly[key] ?? 0 }
     })
-    // Scale to the next round number (1, 2, 5 × 10ⁿ) above the busiest day, so today's bar fills up
-    // through the day instead of always being the full-width maximum.
     // This week's figure not yet assigned to a day: used before the mod first saw it, or while no
     // session ran it. Derived, so nothing extra is stored and it goes away at the weekly reset.
     const sevenDay = u.limits.find(l => l.kind === 'seven_day')
-    const untracked = sevenDay?.resetsAt ? untrackedWeekly(sevenDay.percentUsed, sevenDay.resetsAt, weekly) : 0
-    const scale = niceCeil(Math.max(untracked, ...last7.map(d => d.pct)))
-    const week = last7.reduce<Record<string, DayStat>>((w, { day }) => merge(w, day), {})
-    const weekModels = Object.entries(week).sort(([, a], [, b]) => b.output - a.output)
+    const byOutput = <T extends { output: number }>(all: Record<string, T>) =>
+      Object.entries(all).sort(([, a], [, b]) => b.output - a.output)
 
-    const byModel = Object.entries(await read($, models)).sort(([, a], [, b]) => b.output - a.output)
-    const allIn = s.input + s.cacheRead + s.cacheWrite
-    const avgTps = s.streamMs > 0 ? (s.timedOut * 1000) / s.streamMs : undefined
-
-    return (
-      <Box flexDirection="column">
-        {u.limits.length === 0 && (
-          <Text dimColor>No limit figures yet: they arrive with the next reply (subscription plans only).</Text>
-        )}
-        {u.limits.map(l => (
-          <Box flexDirection="column" marginBottom={1}>
-            <Text bold>{NAMES[l.kind] ?? l.kind}</Text>
-            {l.resetsAt && (
-              <Text dimColor>
-                {resetsLabel(l.resetsAt, now)} (in {until(l.resetsAt, now)})
-              </Text>
-            )}
-            <Text color={colorFor(l.percentUsed)}>{bar(l.percentUsed)}</Text>
-            <Text>{used(l.percentUsed)}</Text>
-            {l.resetsAt && pace(l.percentUsed, l.resetsAt, l.kind)}
-          </Box>
-        ))}
-
-        <Box flexDirection="column" marginBottom={1}>
-          <Text bold>Context: {u.contextPercent === undefined ? '–' : `${Math.round(u.contextPercent)}%`}</Text>
-          {u.contextPercent !== undefined && (
-            <Text color={colorFor(u.contextPercent)}>{bar(u.contextPercent)}</Text>
-          )}
-          <Text dimColor>
-            {k(u.contextTokens ?? 0)} / {k(u.window)} tokens
-          </Text>
-        </Box>
-
-        <Box flexDirection="column" marginBottom={1}>
-          <Text bold>Speed</Text>
-          <Text dimColor>
-            Last: {s.lastTps === undefined ? '–' : `${s.lastTps.toFixed(1)} tok/s`}
-            {s.lastTtftMs === undefined ? '' : ` · first token ${(s.lastTtftMs / 1000).toFixed(1)}s`}
-          </Text>
-          <Text dimColor>Session avg: {avgTps === undefined ? '–' : `${avgTps.toFixed(1)} tok/s`}</Text>
-        </Box>
-
-        {byModel.length > 0 && (
-          <Box flexDirection="column" marginBottom={1}>
-            <Text bold>By model</Text>
-            {byModel.map(([id, m]) => {
-              const mIn = m.input + m.cacheRead + m.cacheWrite
-              const tps = m.streamMs > 0 ? `${((m.timedOut * 1000) / m.streamMs).toFixed(0)} tok/s` : '–'
-              return (
-                <Box flexDirection="column">
-                  <Text>
-                    {shortModel(id)} <Text dimColor>· {m.requests} req</Text>
-                  </Text>
-                  <Text dimColor>
-                    {'  '}in {k(mIn)} · out {k(m.output)} · cache {cacheTag([m])} ·{' '}
-                    {tps}
-                  </Text>
-                </Box>
-              )
-            })}
-          </Box>
-        )}
-
-        <Box flexDirection="column" marginBottom={1}>
-          <Text bold>Session tokens</Text>
-          <Text dimColor>
-            In {k(allIn)} · out {k(s.outTokens)}
-          </Text>
-          {/* One decimal: a long chat re-reads nearly all of it from cache, and rounding said 100%. */}
-          <Text dimColor>Cache hit: {cacheTag([s])}</Text>
-          <Text dimColor>
-            {'  '}read {k(s.cacheRead)} · written {k(s.cacheWrite)} · uncached {k(s.input)}
-          </Text>
-          {u.usd !== undefined && <Text dimColor>Cost (API-price estimate): ${u.usd.toFixed(2)}</Text>}
-        </Box>
-
-        {(untracked > 0 || last7.some(d => d.out || d.pct)) && (
-          <Box flexDirection="column">
-            <Text bold>Last 7 days</Text>
-            <Text dimColor>Weekly limit used per day (bar = {scale}% of the week)</Text>
-            {untracked > 0 && (
-              <Text>
-                <Text dimColor>Before tracking </Text>
-                <Text color="green">{'█'.repeat(Math.max(1, Math.round((untracked / scale) * 10)))}</Text>
-                <Text dimColor>
-                  {'░'.repeat(10 - Math.max(1, Math.round((untracked / scale) * 10)))} {untracked}% · this week, day unknown
-                </Text>
-              </Text>
-            )}
-            {last7.map((d, i) => {
-              // Fixed-width label column: the desktop draws a proportional font, so spaces don't align.
-              const full = d.pct ? Math.max(1, Math.round((d.pct / scale) * 10)) : 0
-              return (
-                <Box flexDirection="row">
-                  <Box width={7}>
-                    <Text dimColor>
-                      {i === 6 ? 'Today' : weekday(d.at)}
-                    </Text>
-                  </Box>
-                  <Text>
-                    <Text color="green">{'█'.repeat(full)}</Text>
-                    <Text dimColor>{'░'.repeat(10 - full)}</Text>
-                    {d.pct ? ` ${d.pct}%` : <Text dimColor> –</Text>}
-                    {d.out > 0 && <Text dimColor> · {k(d.out)} out</Text>}
-                    {hitPct(Object.values(d.day)) !== undefined && <Text dimColor> · cache {cacheTag(Object.values(d.day))}</Text>}
-                  </Text>
-                </Box>
-              )
-            })}
-            <Text dimColor>Week by model:</Text>
-            {weekModels.map(([id, m]) => (
-              <Text dimColor>
-                {'  '}
-                {shortModel(id)}: {m.requests} req · in {k(m.input + m.cacheRead + m.cacheWrite)} · out {k(m.output)} · cache{' '}
-                {cacheTag([m])}
-              </Text>
-            ))}
-          </Box>
-        )}
-      </Box>
+    return pane(
+      ui,
+      {
+        now,
+        columns: e.props.bodyColumns,
+        u,
+        s: await read($, speed),
+        glides: moves,
+        speeds: await read($, speeds),
+        team: await read($, team),
+        models: byOutput(await read($, models)),
+        days: last7.map(({ key, at, rows, pct }, i) => ({
+          key,
+          label: i === 6 ? 'Today' : weekday(at),
+          pct,
+          out: Object.values(rows).reduce((n, r) => n + r.output, 0),
+          hit: hitPct(Object.values(rows)),
+        })),
+        // The next round number (1, 2, 5 × 10ⁿ) above the busiest day, so today's bar fills up through
+        // the day instead of always being the tallest.
+        scale: niceCeil(Math.max(...last7.map(x => x.pct))),
+        untracked: sevenDay?.resetsAt ? untrackedWeekly(sevenDay.percentUsed, sevenDay.resetsAt, weekly) : 0,
+        week: byOutput(last7.reduce<Record<string, DayStat>>((w, { rows }) => merge(w, rows), {})),
+        release: await read($, release),
+        isDetailed: await read($, isDetailed),
+      },
+      { toggleDetails: () => update($, isDetailed, is => !is), update: () => runUpdate($) },
     )
   })
 }
