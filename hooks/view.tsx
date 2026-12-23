@@ -3,7 +3,7 @@
 import type { Elements, RenderChildren } from 'claude-code'
 
 import type { DayStat, Glide, Limit, ModelStat, Release, Speed, Teammate, Usage } from '../types'
-import { barSvg, dayHeight, daySvg, dotSvg, fit, ringSvg, sparkSvg, sparkText } from './draw'
+import { barSvg, BUTTON, BUTTON_SVG, dayHeight, daySvg, dotSvg, fit, ringSvg, sparkSvg, sparkText } from './draw'
 import {
   bar,
   burn,
@@ -50,7 +50,7 @@ export type CapsuleData = {
   release: Release
   room: number
 }
-export const BUTTON_COLS = 16
+export const BUTTON_COLS = 9
 
 // state │ speed │ first token │ context │ 5h and its reset │ 7d, as many as fit.
 export const capsule = ({ Box, Text, Svg }: Ui, d: CapsuleData) => {
@@ -180,6 +180,19 @@ export const capsule = ({ Box, Text, Svg }: Ui, d: CapsuleData) => {
   }
   return <Text>{shown.flatMap((p, i) => (i ? [<Text dimColor> │ </Text>, p.node] : [p.node])) as RenderChildren[]}</Text>
 }
+
+// Shows or hides the pane. `plain`, with the outline in the drawing: around a drawing the desktop's own
+// button frame adds padding that is far too tall for the bar. VS Code and the phones show the label.
+export const usageButton = ({ Button, Svg }: Ui, onPress: () => unknown) =>
+  Svg ? (
+    <Button key="usage" label="Usage" plain onPress={onPress}>
+      <Svg source={BUTTON_SVG} alt="Usage" width={BUTTON.width} height={BUTTON.height} />
+    </Button>
+  ) : (
+    <Button key="usage" label="Usage" onPress={onPress}>
+      ▂▅▇
+    </Button>
+  )
 
 // The minimized pane: one glanceable line per limit, no buttons (clicks may not reach it).
 export const widget = ({ Box, Text, Svg }: Ui, u: Usage, glides: Record<string, Glide>) => (

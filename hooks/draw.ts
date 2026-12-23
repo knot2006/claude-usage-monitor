@@ -101,6 +101,18 @@ export const dotSvg = (isLive: boolean) =>
     `<circle class="f" cx="5" cy="5" r="4" fill="${isLive ? HEX.green : HEX.gray}"/>`,
   )
 
+// The Usage button whole, outline and all: three bars, the last in the accent color.
+export const BUTTON = { width: 36, height: 22 }
+export const BUTTON_SVG = svg(
+  BUTTON.width,
+  BUTTON.height,
+  `0 0 ${BUTTON.width} ${BUTTON.height}`,
+  '',
+  `<rect x=".5" y=".5" width="35" height="21" rx="6" fill="${TRACK}" fill-opacity=".4" stroke="${HEX.gray}" stroke-opacity=".55"/>` +
+    `<rect x="11.5" y="11" width="3" height="6" rx="1" fill="${HEX.gray}"/><rect x="16.5" y="8" width="3" height="9" rx="1" fill="${HEX.gray}"/>` +
+    `<rect x="21.5" y="5" width="3" height="12" rx="1" fill="${HEX.blue}"/>`,
+)
+
 // The terminal's speed line, in block characters.
 export const sparkText = (values: number[]) => {
   const top = Math.max(...values, 1)

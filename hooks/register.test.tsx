@@ -267,7 +267,13 @@ test('the pane shows limits and context on every surface', async ($, on) => {
 
   const live = await band('desktop', true, 140)
   expect((await live.find({ type: 'Svg' }))?.props).toMatchObject({ alt: 'Working' })
-  expect((await live.find({ key: 'usage' }))?.text).toBe('📊 Usage →')
+  // A drawing in a framed button comes out far too tall for the bar: it has to be plain, and no taller than a line.
+  const bar = JSON.stringify(await live.drawn())
+  expect(/"height":1\b[^[]*"children":\[\{"type":"Button"/.test(bar)).toBe(true) // and in a slot of one line
+  const button = bar.match(/\{"type":"Button".*/)?.[0] ?? ''
+  expect(button).toContain('"label":"Usage"')
+  expect(button).toContain('"plain":true')
+  expect(Number(/"height":(\d+)/.exec(button)?.[1]) <= 24).toBe(true)
   await live.press({ key: 'usage' })
   expect(isOpen).toBe(false)
   await live.unmount()

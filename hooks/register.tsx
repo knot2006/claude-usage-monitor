@@ -13,7 +13,7 @@ import { dayKey, detectFormat, hitPct, lastDays, niceCeil, setFormat, weekday } 
 import { follow } from './team'
 import { DAY_MS, isNewer, LATEST_URL, UPDATE_COMMANDS, versionIn } from './update'
 import type { Ui } from './view'
-import { capsule, pane, widget } from './view'
+import { capsule, pane, usageButton, widget } from './view'
 
 const PANE = 'usage-monitor'
 const usage = atom({ plugin: 'usage-monitor', key: 'usage' } as const, null, { shape: 'usage-2' })
@@ -253,7 +253,7 @@ export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'usage-monitor', description: 'Show or hide the usage pane' })
     $.ui.status(undefined) // clear the plain-text line an earlier version pinned
-    // The pane stays closed until asked for: the 📊 Usage button or /usage-monitor opens it.
+    // The pane stays closed until asked for: the Usage button or /usage-monitor opens it.
     await store($, await $.session.usage(), true)
     // Not awaited: a slow `reg` must not hold up the session; times redraw once it answers.
     void hostOf($)
@@ -280,14 +280,14 @@ export const register: Register = (on, options) => {
     text: (await toggle($)) ? 'Usage pane shown.' : 'Usage pane hidden.',
   }))
 
-  // The capsule above the prompt, then a 📊 Usage Button that toggles the pane. Not one Button around it
+  // The capsule above the prompt, then a Usage Button that toggles the pane. Not one Button around it
   // all: the desktop draws a button's children in one color.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const u = await read($, usage)
     if (!u || e.props.hasSurvey) return next(e)
     // By surface, not by whether the table has it: the terminal refuses the drawing, not the lookup.
     const ui: Ui = e.surface === 'terminal' ? { ...$.ui.resolve(e), Svg: undefined } : $.ui.resolve(e)
-    const { Box, Button } = ui
+    const { Box } = ui
     await read($, tick)
     const running = (await read($, team)).filter(t => t.state === 'running').length
     const drawn = capsule(ui, {
@@ -302,12 +302,11 @@ export const register: Register = (on, options) => {
       room: e.props.bodyColumns,
     })
     return (
-      <Box key="capsule" flexDirection="row" alignItems="center" gap={2}>
+      <Box key="capsule" flexDirection="row" alignItems="center" justifyContent="space-between" width="100%" gap={2}>
         {drawn}
-        <Box flexShrink={0}>
-          <Button key="usage" onPress={() => toggle($)}>
-            📊 Usage →
-          </Button>
+        {/* A slot one line high, the button centered over it: whatever its height, the bar stays as low as its text. */}
+        <Box flexShrink={0} height={1} alignItems="center">
+          {usageButton(ui, () => toggle($))}
         </Box>
       </Box>
     )
