@@ -2,8 +2,9 @@
 
 A Claude Code mod that shows your plan usage and session stats.
 
-<img width="993" height="160" alt="image" src="https://github.com/user-attachments/assets/6bad1422-2201-4b06-9ae8-a56634c50e77" />
+![The capsule above the prompt: status, speed, context, 5-hour and weekly limits, and the chart button](docs/capsule.png)
 
+<img src="docs/pane.png" width="440" alt="The Usage pane: limit rings, context bar, speed line, 7-day chart and share per model">
 
 - **Capsule above the prompt**: working/idle, last reply's tokens/sec and time to first token, context fill, 5-hour and weekly limit used with a reset countdown. In a narrow window the less important parts drop out first. The chart button at the far right shows or hides the pane.
 - **Usage pane** (starts as a small widget in the desktop app): a ring per limit, with a mark showing how much of its window has passed; the context window, with a mark where auto-compact runs; a line of recent reply speeds; subagents; the last 7 days; share of output per model; cache hit and an API-price cost estimate. **Details** opens the long figures: burn rates, session tokens, per-model tokens, cache and speed.
