@@ -3,7 +3,8 @@ export type Usage = {
   limits: Limit[]
   contextPercent?: number
   contextTokens?: number
-  window: number
+  window: number // what the context fills: the auto-compact window, or the model's where that is all of it
+  modelWindow: number
   usd?: number
 }
 // Per-request speed and session token totals, main loop only.

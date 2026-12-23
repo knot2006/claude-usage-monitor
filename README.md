@@ -11,6 +11,7 @@ A Claude Code mod that shows your plan usage and session stats.
 - **Pace**: average burn rate of each limit window so far; the capsule warns `⚠ out 3:40 PM` when you'd run out before the reset.
 - **Last 7 days**: a bar per day of how much of the weekly limit was used that day (each rise of the 7-day figure counts toward the day it was seen), with that day's output tokens and cache hit, plus per-model totals for the week; kept across sessions (30 days stored).
 - **Active count**: `● N active` counts this chat while it works plus running subagents.
+- **Context fill** is measured against the size Claude Code auto-compacts at (e.g. 400k), not the model's full window (1M), when the two differ.
 - Refreshes every 15 s on its own, on top of updating after each reply and request.
 
 **Color coding** follows the default theme of [usage-pulse](https://github.com/NoobyGains/usage-pulse) (the scheme only; no code from it): usage, limits and context are green under 50%, yellow from 50%, red from 80%, with the empty part of bars dim; cache hit is green from 70%, yellow from 40%, red below; context shows ⚠ from 90%.

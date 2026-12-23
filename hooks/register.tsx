@@ -11,7 +11,7 @@ import type {
 import type { Days, DayStat, ModelStat, Speed, Usage } from '../types'
 
 const PANE = 'usage-monitor'
-const usage = atom({ plugin: 'usage-monitor', key: 'usage' } as const, null, { shape: 'usage-1' })
+const usage = atom({ plugin: 'usage-monitor', key: 'usage' } as const, null, { shape: 'usage-2' })
 const ZERO: Speed = { outTokens: 0, timedOut: 0, streamMs: 0, input: 0, cacheRead: 0, cacheWrite: 0 }
 const speed = atom({ plugin: 'usage-monitor', key: 'speed' } as const, ZERO, { shape: 'speed-2' })
 const models = atom({ plugin: 'usage-monitor', key: 'models' } as const, {} as Record<string, ModelStat>, {
@@ -122,22 +122,48 @@ export const dayKey = (ms: number) => {
   const d = new Date(ms)
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
+// Noon of the last n local days, oldest first. Calendar steps, not 24 h ones: the day the clocks go
+// back is 25 h long, so stepping by hours listed it twice.
+export const lastDays = (now: number, n: number) => {
+  const d = new Date(now)
+  return Array.from({ length: n }, (_, i) =>
+    new Date(d.getFullYear(), d.getMonth(), d.getDate() - (n - 1 - i), 12).getTime(),
+  )
+}
+
+// Read-modify-write on a $.store key that other sessions write too: the write lands only if nobody
+// wrote since the read, else read again. `fn` returns the new value, or undefined to leave it.
+const change = async <T,>($: EngineInterface, key: string, fn: (cur: T | undefined) => T | undefined | Promise<T | undefined>) => {
+  for (let tries = 0; tries < 10; tries++) {
+    const { value, version } = await $.store.get(key, { isVersioned: true })
+    const next = await fn(value as T | undefined)
+    if (next === undefined) return
+    if ((await $.store.set(key, next, { ifVersion: version })).isSet) return
+  }
+  throw new Error(`store key ${key} is busy`)
+}
+const keep30 = <T,>(byDay: Record<string, T>) => Object.fromEntries(Object.entries(byDay).sort().slice(-30)) as Record<string, T>
 // Requests not yet written to $.store, kept in $.state so a reload doesn't lose them (a module
-// variable did); flushed by the timer so writes are serial in this session.
-// shortcut: two sessions flushing at once can drop one's batch; upgrade with a per-session key.
+// variable did); flushed by the timer and at session end.
 const pending = atom({ plugin: 'usage-monitor', key: 'pending' } as const, {} as Record<string, DayStat>, {
   shape: 'pending-1',
 })
+const merge = (a: Record<string, DayStat>, b: Record<string, DayStat>) => {
+  const out = { ...a }
+  for (const [m, d] of Object.entries(b)) out[m] = add(out[m], d)
+  return out
+}
 const flush = async ($: EngineInterface, now: number) => {
   let batch: Record<string, DayStat> = {}
   await update($, pending, cur => ((batch = cur), {}))
   if (!Object.keys(batch).length) return
   const key = dayKey(now)
-  const days = ((await $.store.get('days')) ?? {}) as Days
-  const day = (days[key] ??= {})
-  for (const [m, b] of Object.entries(batch)) day[m] = add(day[m], b)
-  for (const k of Object.keys(days).sort().slice(0, -30)) delete days[k] // keep 30 days
-  await $.store.set('days', days)
+  try {
+    await change<Days>($, 'days', days => keep30({ ...days, [key]: merge(days?.[key] ?? {}, batch) }))
+  } catch (err) {
+    await update($, pending, cur => merge(cur, batch)) // not saved: back in line for the next flush
+    throw err
+  }
 }
 
 export const niceCeil = (n: number) => {
@@ -165,7 +191,7 @@ const add = (a: DayStat | undefined, b: DayStat): DayStat => ({
 })
 
 const refresh = async ($: EngineInterface) => {
-  await store($, await $.session.usage())
+  await store($, await $.session.usage(), false)
   const running = (await $.agent.list()).filter(a => a.taskStatus === 'running').length
   await update($, agents, () => running)
   await flush($, await $.clock.now())
@@ -215,12 +241,31 @@ const k = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${
 
 type Figures = { context: SessionContextUsage; rateLimits: SessionRateLimit[]; cost?: SessionCost }
 
-const store = async ($: EngineInterface, { context, rateLimits, cost }: Figures) => {
+// The window the conversation is compacted at, which auto-compact can set well under the model's own
+// (400k of 1M). `context.window` is always the model's; only the breakdown has the other. 'summary'
+// estimates it locally and sends nothing.
+const compactWindow = async ($: EngineInterface) => {
+  try {
+    return (await $.session.usage({ breakdown: 'summary' })).context.breakdown?.rawMaxTokens
+  } catch {
+    return undefined
+  }
+}
+
+// `isMeasured`: the context moved, so read the compaction window again. The 15 s timer keeps the last
+// one: a breakdown goes over the whole conversation, too much work for an idle tick.
+const store = async ($: EngineInterface, { context, rateLimits, cost }: Figures, isMeasured: boolean) => {
+  const prev = await read($, usage)
+  const window =
+    prev && !isMeasured && prev.modelWindow === context.window
+      ? prev.window
+      : ((await compactWindow($)) || context.window)
   const u: Usage = {
     limits: rateLimits.map(({ kind, percentUsed, resetsAt }) => ({ kind, percentUsed, resetsAt })),
-    contextPercent: context.percent,
+    contextPercent: context.tokens === undefined ? context.percent : Math.min(100, (context.tokens / window) * 100),
     contextTokens: context.tokens,
-    window: context.window,
+    window,
+    modelWindow: context.window,
     usd: cost?.usd,
   }
   await update($, usage, () => u)
@@ -231,9 +276,23 @@ const store = async ($: EngineInterface, { context, rateLimits, cost }: Figures)
 // Weekly-limit % used per local day: each rise of the 7-day figure is added to the day it was seen.
 // Usage made while no session ran the mod (claude.ai chats share the weekly limit) lands on the day
 // the mod next sees it. The last reading is in $.store so sessions don't count the same rise twice.
-type WeeklyLast = { pct: number; resetsAt?: string }
-export const weeklyStep = (last: WeeklyLast | undefined, pct: number, resetsAt?: string) =>
-  !last ? 0 : last.resetsAt !== resetsAt ? pct : Math.max(0, pct - last.pct) // new window: all of it
+// It is a high-water mark: an idle session keeps reporting the figure of its own last reply, so an
+// older reading must never lower it, or the next fresh one counts the same rise again.
+type WeeklyLast = { pct: number; resetsAt: string }
+// Both in one key, so a rise and the reading it came from are saved together. 'weekly-2': the days
+// under the old 'weekly' key were inflated by that double counting, so they are not read.
+const WEEKLY = 'weekly-2'
+type Weekly = { last: WeeklyLast; byDay: Record<string, number> }
+const SAME_WINDOW_MS = 3600e3 // reset times this close are one window, reported with jitter
+// The new high-water mark and the rise to count, or undefined for a reading with nothing new.
+export const weeklyStep = (last: WeeklyLast | undefined, pct: number, resetsAt?: string) => {
+  if (!resetsAt || Number.isNaN(Date.parse(resetsAt))) return undefined // can't tell which window it is
+  if (!last) return { last: { pct, resetsAt }, delta: 0 } // first sighting: a baseline, count nothing
+  const later = Date.parse(resetsAt) - Date.parse(last.resetsAt)
+  if (later > SAME_WINDOW_MS) return { last: { pct, resetsAt }, delta: pct } // new window: all of it
+  if (later < -SAME_WINDOW_MS || pct <= last.pct) return undefined // earlier window, or an old reading
+  return { last: { pct, resetsAt: last.resetsAt }, delta: pct - last.pct }
+}
 // Weekly % not yet put on a day: the figure now, less the days tracked since this window opened.
 export const untrackedWeekly = (pct: number, resetsAt: string, byDay: Record<string, number>) => {
   const opened = dayKey(Date.parse(resetsAt) - 7 * 86400e3)
@@ -241,16 +300,14 @@ export const untrackedWeekly = (pct: number, resetsAt: string, byDay: Record<str
   return Math.max(0, Math.round((pct - tracked) * 10) / 10)
 }
 const recordWeekly = async ($: EngineInterface, pct: number, resetsAt?: string) => {
-  const last = (await $.store.get('weeklyLast')) as WeeklyLast | undefined
-  if (last && last.pct === pct && last.resetsAt === resetsAt) return
-  const delta = weeklyStep(last, pct, resetsAt)
-  await $.store.set('weeklyLast', { pct, resetsAt })
-  if (delta <= 0) return
-  const byDay = ((await $.store.get('weekly')) ?? {}) as Record<string, number>
-  const key = dayKey(await $.clock.now())
-  byDay[key] = Math.round(((byDay[key] ?? 0) + delta) * 10) / 10
-  for (const k of Object.keys(byDay).sort().slice(0, -30)) delete byDay[k]
-  await $.store.set('weekly', byDay)
+  await change<Weekly>($, WEEKLY, async cur => {
+    const step = weeklyStep(cur?.last, pct, resetsAt)
+    if (!step) return undefined
+    const key = dayKey(await $.clock.now())
+    const byDay = { ...cur?.byDay }
+    if (step.delta > 0) byDay[key] = Math.round(((byDay[key] ?? 0) + step.delta) * 10) / 10
+    return { last: step.last, byDay: keep30(byDay) }
+  })
 }
 
 // A ring that fills in quarters, like the agy capsule's gauges; any use shows the first quarter.
@@ -270,7 +327,7 @@ export const register: Register = on => {
     await $.command.register({ name: 'usage-monitor', description: 'Show or hide the usage pane' })
     $.ui.status(undefined) // clear the plain-text line an earlier version pinned
     // The pane stays closed until asked for: the 📊 Usage button or /usage-monitor opens it.
-    await store($, await $.session.usage())
+    await store($, await $.session.usage(), true)
     // Not awaited: a slow `reg` must not hold up the session; times redraw once it answers.
     void hostOf($)
       .then(detectFormat)
@@ -278,6 +335,12 @@ export const register: Register = on => {
       .catch(() => {})
     // agy polls every 6.5s idle; 15s is enough for countdowns, pace and the active count.
     $.clock.every(REFRESH_MS, () => void refresh($).catch(() => {}))
+    return next(e)
+  })
+
+  // Save what the last timer tick hasn't; a failed save must not hold up the exit.
+  on('session.end', async ($, e, next) => {
+    await flush($, await $.clock.now()).catch(() => {})
     return next(e)
   })
 
@@ -378,7 +441,7 @@ export const register: Register = on => {
   })
 
   on('session.measure', async ($, e, next) => {
-    await store($, e)
+    await store($, e, e.changed.includes('context'))
     return next(e)
   })
 
@@ -487,13 +550,12 @@ export const register: Register = on => {
 
     // History: 7 local days from $.store plus what this session hasn't flushed yet.
     const days = ((await $.store.get('days')) ?? {}) as Days
-    const weekly = ((await $.store.get('weekly')) ?? {}) as Record<string, number>
+    const weekly = ((await $.store.get(WEEKLY)) as Weekly | undefined)?.byDay ?? {}
     const unsaved = await read($, pending)
-    const keys = Array.from({ length: 7 }, (_, i) => dayKey(now - (6 - i) * 86400e3))
-    const last7 = keys.map(key => {
-      const day = { ...(days[key] ?? {}) }
-      if (key === keys[6]) for (const [m, b] of Object.entries(unsaved)) day[m] = add(day[m], b)
-      return { key, day, out: Object.values(day).reduce((n, d) => n + d.output, 0), pct: weekly[key] ?? 0 }
+    const last7 = lastDays(now, 7).map((at, i) => {
+      const key = dayKey(at)
+      const day = merge(days[key] ?? {}, i === 6 ? unsaved : {})
+      return { at, day, out: Object.values(day).reduce((n, d) => n + d.output, 0), pct: weekly[key] ?? 0 }
     })
     // Scale to the next round number (1, 2, 5 × 10ⁿ) above the busiest day, so today's bar fills up
     // through the day instead of always being the full-width maximum.
@@ -502,8 +564,7 @@ export const register: Register = on => {
     const sevenDay = u.limits.find(l => l.kind === 'seven_day')
     const untracked = sevenDay?.resetsAt ? untrackedWeekly(sevenDay.percentUsed, sevenDay.resetsAt, weekly) : 0
     const scale = niceCeil(Math.max(untracked, ...last7.map(d => d.pct)))
-    const week: Record<string, DayStat> = {}
-    for (const { day } of last7) for (const [m, d] of Object.entries(day)) week[m] = add(week[m], d)
+    const week = last7.reduce<Record<string, DayStat>>((w, { day }) => merge(w, day), {})
     const weekModels = Object.entries(week).sort(([, a], [, b]) => b.output - a.output)
 
     const byModel = Object.entries(await read($, models)).sort(([, a], [, b]) => b.output - a.output)
@@ -602,7 +663,7 @@ export const register: Register = on => {
                 <Box flexDirection="row">
                   <Box width={7}>
                     <Text dimColor>
-                      {i === 6 ? 'Today' : weekday(now - (6 - i) * 86400e3)}
+                      {i === 6 ? 'Today' : weekday(d.at)}
                     </Text>
                   </Box>
                   <Text>

@@ -1,4 +1,7 @@
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
+import type { TestBody } from 'claude-code/testing'
+
+import type { On } from 'claude-code'
 
 import type { Host } from './register'
 import {
@@ -9,6 +12,7 @@ import {
   dayKey,
   detectFormat,
   hit,
+  lastDays,
   niceCeil,
   parseWindowsIntl,
   posixLocale,
@@ -79,10 +83,22 @@ test('helpers', () => {
   expect(untrackedWeekly(4, resets, tracked)).toBe(2)
   expect(untrackedWeekly(1, resets, tracked)).toBe(0) // never negative
   expect(untrackedWeekly(4, resets, {})).toBe(4) // nothing tracked yet: all of it
-  expect(weeklyStep(undefined, 7, 'r1')).toBe(0) // first sighting: no baseline, count nothing
-  expect(weeklyStep({ pct: 4, resetsAt: 'r1' }, 7.5, 'r1')).toBe(3.5)
-  expect(weeklyStep({ pct: 7, resetsAt: 'r1' }, 6, 'r1')).toBe(0) // never negative
-  expect(weeklyStep({ pct: 60, resetsAt: 'r1' }, 2, 'r2')).toBe(2) // new window: all of it
+  const r1 = '2026-01-09T07:00:00Z'
+  const r2 = '2026-01-16T07:00:00Z'
+  expect(weeklyStep(undefined, 7, r1)).toEqual({ last: { pct: 7, resetsAt: r1 }, delta: 0 }) // baseline
+  expect(weeklyStep({ pct: 4, resetsAt: r1 }, 7.5, r1)).toEqual({ last: { pct: 7.5, resetsAt: r1 }, delta: 3.5 })
+  expect(weeklyStep({ pct: 7, resetsAt: r1 }, 6, r1)).toBeUndefined() // an idle session's old reading
+  expect(weeklyStep({ pct: 60, resetsAt: r1 }, 2, r2)).toEqual({ last: { pct: 2, resetsAt: r2 }, delta: 2 }) // new window
+  expect(weeklyStep({ pct: 2, resetsAt: r2 }, 60, r1)).toBeUndefined() // last week's reading
+  expect(weeklyStep({ pct: 40, resetsAt: r1 }, 41)).toBeUndefined() // no reset time: window unknown
+  expect(weeklyStep({ pct: 40, resetsAt: r1 }, 41, '2026-01-09T07:00:01Z')?.delta).toBe(1) // jitter, same window
+  // The clocks go back on Oct 25 in Europe and Nov 1 in the US: each day once, whatever the time zone.
+  for (const [month, date] of [[9, 25], [10, 1]] as const) {
+    const late = new Date(2026, month, date, 23, 30).getTime()
+    const want = [6, 5, 4, 3, 2, 1, 0].map(back => new Date(2026, month, date - back).getDate())
+    expect(lastDays(late, 7).map(at => new Date(at).getDate())).toEqual(want)
+    expect(new Set(lastDays(late, 7).map(dayKey)).size).toBe(7)
+  }
   expect(dayKey(new Date(2026, 0, 5, 23, 59).getTime())).toBe('2026-01-05')
   const noon = new Date(2026, 0, 5, 12, 0).getTime()
   expect(resetsLabel(new Date(2026, 0, 5, 12, 50).toISOString(), noon)).toMatch(/^Resets at 12:50/)
@@ -137,6 +153,8 @@ test('format: Linux with LANG=C keeps the runtime default', async () => {
   expect(await detectFormat(host('Linux', {}, { LANG: 'C.UTF-8' }))).toEqual({ locale: undefined, hour12: undefined })
 })
 
+const WEEK_END = '1970-01-04T12:00:00Z' // the clock below starts at 0
+
 test('the pane shows limits and context on every surface', async ($, on) => {
   on('command.register', () => ({ value: { command: 'usage-monitor' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
@@ -149,15 +167,14 @@ test('the pane shows limits and context on every surface', async ($, on) => {
       context: { window: 200000, tokens: 50000, percent: 25 },
       rateLimits: [
         { kind: 'five_hour', percentUsed: 42, resetsAt: '2099-01-01T00:00:00Z' },
-        { kind: 'seven_day', percentUsed: 7 },
+        { kind: 'seven_day', percentUsed: 7, resetsAt: WEEK_END },
       ],
       cost: { usd: 1.5 },
     },
   }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  const saved: Record<string, unknown> = { weeklyLast: { pct: 4 } } // weekly was 4% before this session
-  on('store.get', (_, e) => ({ value: saved[e.key] }))
-  on('store.set', (_, e) => ((saved[e.key] = e.value), { value: undefined }))
+  // Weekly was 4% before this session; the inflated days an earlier version stored are not shown.
+  mock.store(on, { 'weekly-2': { last: { pct: 4, resetsAt: WEEK_END }, byDay: {} }, weekly: { '1970-01-01': 90 } })
   on('clock.every', () => ({ value: undefined }) as never)
   on('agent.list', () => ({ value: [] }))
   let isOpen = true
@@ -235,4 +252,137 @@ test('the pane shows limits and context on every surface', async ($, on) => {
   const widget = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, placement: 'widget' } })
   expect((await widget.find({ type: 'Text', text: /^5h/ }))?.text).toBe('5h ███░░░░░ 42% used')
   await widget.unmount()
+})
+
+// Several sessions on one $.store: one plugin instance stands in for them, each session.start storing
+// the reading that session holds. `rival` runs once, between a read and its write, as another session.
+const sessions = (on: On, stored: Record<string, unknown>) => {
+  const at = new Date(2026, 0, 5, 12).getTime()
+  const db = new Map(Object.entries(stored).map(([key, value]) => [key, { value, version: 1 }]))
+  const world = {
+    limits: [] as { kind: string; percentUsed: number; resetsAt?: string }[],
+    rival: undefined as (() => void) | undefined,
+    isLocked: false,
+    context: { window: 200000, tokens: 1, percent: 1 },
+    compactAt: undefined as number | undefined,
+    get: (key: string) => db.get(key)?.value,
+    put: (key: string, value: unknown) => void db.set(key, { value, version: (db.get(key)?.version ?? 0) + 1 }),
+  }
+  on('command.register', () => ({ value: { command: 'usage-monitor' } }))
+  on('ui.status', () => ({ value: undefined }))
+  on('clock.now', () => ({ value: at }))
+  on('clock.every', () => ({ value: undefined }) as never)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+  on('session.usage', (_, e) => {
+    const breakdown = e.breakdown && world.compactAt ? { rawMaxTokens: world.compactAt } : undefined
+    return { value: { startedAt: 0, context: { ...world.context, breakdown }, rateLimits: world.limits } } as never
+  })
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+  on('store.get', (_, e) => {
+    const { value, version } = db.get(e.key) ?? { value: undefined, version: 0 }
+    const rival = world.rival
+    world.rival = undefined
+    rival?.()
+    return e.isVersioned ? { value, version } : { value }
+  })
+  on('store.set', (_, e) => {
+    if (world.isLocked) return { deny: 'locked' }
+    const version = db.get(e.key)?.version ?? 0
+    if (e.ifVersion !== undefined && e.ifVersion !== version) return { value: { isSet: false, version } }
+    world.put(e.key, e.value)
+    return { value: { isSet: true, version: version + 1 } }
+  })
+  on('turn.step', async function* (_, e) {
+    yield { kind: 'text', index: 0, text: 'hi' } as never
+    const usage = { model: e.model, input_tokens: 10, output_tokens: 100, cache_read_input_tokens: 90, cache_creation_input_tokens: 0 }
+    return { turnId: e.turnId, index: e.index, answer: 'hi', toolUses: [], stopReason: 'end_turn', usage } as never
+  })
+  return world
+}
+const START = { cwd: '/', surface: 'desktop', isInteractive: true } as const
+const END = { reason: 'prompt_input_exit', sessionId: 's', resume: { id: 's' } } as never
+const R1 = '2026-01-09T07:00:00Z'
+const R2 = '2026-01-16T07:00:00Z'
+const week = (percentUsed: number, resetsAt?: string) => [{ kind: 'seven_day', percentUsed, resetsAt }]
+
+test('an idle session does not make the active one count a rise again', async ($, on) => {
+  const world = sessions(on, { 'weekly-2': { last: { pct: 5, resetsAt: R1 }, byDay: {} } })
+  for (let i = 0; i < 20; i++) {
+    for (const limits of [week(7, R1), week(5, R1), week(5)]) {
+      world.limits = limits
+      await $.session.start(START)
+    }
+  }
+  expect(world.get('weekly-2')).toEqual({ last: { pct: 7, resetsAt: R1 }, byDay: { '2026-01-05': 2 } })
+})
+
+test('a session still on last week\'s window does not recount the new one', async ($, on) => {
+  const world = sessions(on, { 'weekly-2': { last: { pct: 60, resetsAt: R1 }, byDay: {} } })
+  for (let i = 0; i < 5; i++) {
+    for (const limits of [week(2, R2), week(60, R1)]) {
+      world.limits = limits
+      await $.session.start(START)
+    }
+  }
+  expect(world.get('weekly-2')).toEqual({ last: { pct: 2, resetsAt: R2 }, byDay: { '2026-01-05': 2 } })
+})
+
+test('two sessions seeing the same rise at once count it once', async ($, on) => {
+  const world = sessions(on, { 'weekly-2': { last: { pct: 5, resetsAt: R1 }, byDay: {} } })
+  world.limits = week(7, R1)
+  world.rival = () => world.put('weekly-2', { last: { pct: 7, resetsAt: R1 }, byDay: { '2026-01-05': 2 } })
+  await $.session.start(START)
+  expect(world.get('weekly-2')).toEqual({ last: { pct: 7, resetsAt: R1 }, byDay: { '2026-01-05': 2 } })
+})
+
+const step = async ($: Parameters<TestBody>[0]) => {
+  for await (const _ of $.turn.step({ turnId: 't', index: 0, model: 'claude-opus-5-5', messageCount: 1 })) void _
+}
+const one = { requests: 1, input: 10, output: 100, cacheRead: 90, cacheWrite: 0 }
+
+test('session end saves the tokens, keeping what another session wrote meanwhile', async ($, on) => {
+  const world = sessions(on, {})
+  await step($)
+  world.rival = () => world.put('days', { '2026-01-05': { 'claude-opus-5-5': one, 'claude-haiku-5-5': one } })
+  await $.session.end(END)
+  expect(world.get('days')).toEqual({
+    '2026-01-05': {
+      'claude-opus-5-5': { requests: 2, input: 20, output: 200, cacheRead: 180, cacheWrite: 0 },
+      'claude-haiku-5-5': one,
+    },
+  })
+})
+
+test('tokens that could not be saved are saved by the next flush', async ($, on) => {
+  const world = sessions(on, {})
+  await step($)
+  world.isLocked = true
+  await $.session.end(END)
+  expect(world.get('days')).toBeUndefined()
+  world.isLocked = false
+  await $.session.end(END)
+  expect(world.get('days')).toEqual({ '2026-01-05': { 'claude-opus-5-5': one } })
+})
+
+test('context fills the auto-compact window, not the model one', async ($, on) => {
+  const world = sessions(on, {})
+  world.context = { window: 1_000_000, tokens: 116_000, percent: 12 }
+  world.compactAt = 400_000
+  await $.session.start(START)
+  const texts = async () => {
+    const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    const found = [await pane.find({ type: 'Text', text: /^Context/ }), await pane.find({ type: 'Text', text: / tokens$/ })]
+    await pane.unmount()
+    return found.map(t => t?.text)
+  }
+  expect(await texts()).toEqual(['Context: 29%', '116.0k / 400.0k tokens'])
+  // The compact window is turned off mid-session: the next reply's measurement picks that up.
+  world.compactAt = 1_000_000
+  await $.session.measure({ context: world.context, rateLimits: [], changed: ['context'] })
+  expect(await texts()).toEqual(['Context: 12%', '116.0k / 1.0M tokens'])
+  // No breakdown to read: the model's window, as before.
+  world.compactAt = undefined
+  await $.session.measure({ context: world.context, rateLimits: [], changed: ['context'] })
+  expect(await texts()).toEqual(['Context: 12%', '116.0k / 1.0M tokens'])
 })
