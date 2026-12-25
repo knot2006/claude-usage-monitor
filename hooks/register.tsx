@@ -112,6 +112,7 @@ const followTeam = async ($: EngineInterface) => {
 // offline doesn't use it up.
 type Asked = { at: number; latest?: string }
 const checkRelease = async ($: EngineInterface) => {
+  if (!(await $.session.surfaces()).length) return // a `-p` run shows no notice
   const mine = versionIn(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`))
   if (!mine) return
   const now = await $.clock.now()
@@ -260,7 +261,7 @@ export const register: Register = (on, options) => {
       .then(detectFormat)
       .then(async f => (setFormat(f), await update($, tick, n => n + 1)))
       .catch(() => {})
-    const isAsking = options.checkForUpdates !== false && e.isInteractive // a `-p` run shows no pane
+    const isAsking = options.checkForUpdates !== false
     if (!isAsking) await update($, release, () => ({ phase: 'idle' as const }))
     else void checkRelease($).catch(() => {})
     $.clock.every(REFRESH_MS, () => void refresh($).catch(() => {}))
@@ -268,6 +269,13 @@ export const register: Register = (on, options) => {
     // The question itself goes out once a day; this is for a session that stays open longer.
     if (isAsking) $.clock.every(HOUR_MS, () => void checkRelease($).catch(() => {}))
     return next(e)
+  })
+
+  // The desktop app, VS Code and phones join after session.start, which sees no surface yet.
+  on('session.attach', async ($, e, next) => {
+    const joined = await next(e)
+    if (options.checkForUpdates !== false) void checkRelease($).catch(() => {})
+    return joined
   })
 
   // Save what the last timer tick hasn't; a failed save must not hold up the exit.

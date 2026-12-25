@@ -350,6 +350,7 @@ const sessions = (on: On, stored: Record<string, unknown>) => {
     context: { window: 200000, tokens: 1, percent: 1 },
     compactAt: undefined as number | undefined,
     agents: [] as unknown[],
+    surfaces: ['desktop'] as string[],
     fetched: [] as string[],
     published: '0.0.1' as string | undefined, // undefined: offline
     ran: [] as string[],
@@ -372,6 +373,8 @@ const sessions = (on: On, stored: Record<string, unknown>) => {
     return { value: { exitCode: 0, stdout: world.updatePrints, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.surfaces', () => ({ value: world.surfaces }) as never)
+  on('session.attach', (_, e) => ({ clientId: e.clientId }))
   on('session.end', (_, e) => ({ sessionId: e.sessionId }))
   on('session.usage', (_, e) => {
     const breakdown = e.breakdown && world.compactAt ? { rawMaxTokens: world.compactAt, autoCompactThreshold: world.compactAt - 33_000 } : undefined
@@ -399,7 +402,7 @@ const sessions = (on: On, stored: Record<string, unknown>) => {
   })
   return world
 }
-const START = { cwd: '/', surface: 'desktop', isInteractive: true } as const
+const START = { cwd: '/', surface: null, isInteractive: false } as const // as the desktop app starts one
 const END = { reason: 'prompt_input_exit', sessionId: 's', resume: { id: 's' } } as never
 const R1 = '2026-01-09T07:00:00Z'
 const R2 = '2026-01-16T07:00:00Z'
@@ -587,10 +590,12 @@ test('update notice: off', { options: { checkForUpdates: false } }, async ($, on
 test('update notice: a failed look is tried again after an hour, and a -p run does not look', async ($, on) => {
   const world = sessions(on, {})
   world.published = undefined
-  await $.session.start({ ...START, isInteractive: false })
+  world.surfaces = []
+  await $.session.start(START)
   await world.clock.settle()
   expect(world.fetched.length).toBe(0)
-  await $.session.start(START)
+  world.surfaces = ['desktop'] // the app joins after the start
+  await $.session.attach({ clientId: 'c', surface: 'desktop' } as never)
   await world.clock.settle()
   await $.session.start(START)
   await world.clock.settle()
