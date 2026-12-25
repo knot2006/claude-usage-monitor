@@ -1,6 +1,6 @@
 {
   "name": "usage-monitor",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "Pane and status line showing 5-hour and weekly limits, context fill and session cost",
   "types": "./types/index.d.ts",
   "network": { "hosts": ["raw.githubusercontent.com"] },
