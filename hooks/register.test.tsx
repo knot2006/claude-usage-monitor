@@ -253,7 +253,7 @@ test('the pane shows limits and context on every surface', async ($, on) => {
   expect(tps >= 25 && tps <= 50).toBe(true)
   expect(wide).toContain('first 1.0s')
   expect(wide).toContain('◑ 5h 42%')
-  expect(wide).toContain('◔ 7d 7%')
+  expect(wide).toMatch(/◔ 7d 7% │ ↻ 3d 1[12]h/)
   expect(wide).toContain('◔ ctx 25%')
   expect(await textOf('terminal', true, 140)).toMatch(/[◐◓◑◒] 1 active/)
   // Less room: the least needed goes first, and what is left fits.

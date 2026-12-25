@@ -52,7 +52,7 @@ export type CapsuleData = {
 }
 export const BUTTON_COLS = 9
 
-// state │ speed │ first token │ context │ 5h and its reset │ 7d, as many as fit.
+// state │ speed │ first token │ context │ 5h and its reset │ 7d and its reset, as many as fit.
 export const capsule = ({ Box, Text, Svg }: Ui, d: CapsuleData) => {
   const { u, s, now } = d
   type Part = { cols: number; rank: number; node: RenderChildren }
@@ -147,9 +147,10 @@ export const capsule = ({ Box, Text, Svg }: Ui, d: CapsuleData) => {
     const label = SHORT[l.kind]
     if (!label) continue
     gauge(l.kind, label, l.percentUsed, l.kind === 'five_hour' ? 0 : 3)
-    if (l.kind !== 'five_hour' || !l.resetsAt) continue
+    if (!l.resetsAt) continue
     const left = until(l.resetsAt, now)
-    parts.push({ cols: left.length + 2, rank: 6, node: <Text dimColor>↻ {left}</Text> })
+    parts.push({ cols: left.length + 2, rank: l.kind === 'five_hour' ? 6 : 8, node: <Text dimColor>↻ {left}</Text> })
+    if (l.kind !== 'five_hour') continue // the warning is a clock time, no use for a day later in the week
     const outAt = burn(l.percentUsed, l.resetsAt, l.kind, now)?.outAt
     if (outAt) {
       const at = clockTime(outAt)
