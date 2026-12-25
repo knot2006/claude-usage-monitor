@@ -45,7 +45,8 @@ export type CapsuleData = {
   u: Usage
   s: Speed
   glides: Record<string, Glide>
-  active: number
+  isWorking: boolean // this chat
+  subs: number // running subagents
   frame: string // the terminal's spinner
   release: Release
   room: number
@@ -95,16 +96,17 @@ export const capsule = ({ Box, Text, Svg }: Ui, d: CapsuleData) => {
     })
   }
 
-  const state = d.active ? `${d.active} active` : 'idle'
+  const isLive = d.isWorking || d.subs > 0
+  const state = `${d.isWorking ? '1 active' : 'idle'}${d.subs ? ` · ${d.subs} sub` : ''}`
   parts.push({
     cols: state.length + 2,
     rank: 0,
     node: Svg ? (
       <Box flexDirection="row" alignItems="center" gap={1}>
-        <Svg source={dotSvg(d.active > 0)} alt={d.active ? 'Working' : 'Idle'} width={10} height={10} />
-        <Text dimColor={!d.active}>{state}</Text>
+        <Svg source={dotSvg(isLive)} alt={isLive ? 'Working' : 'Idle'} width={10} height={10} />
+        <Text dimColor={!isLive}>{state}</Text>
       </Box>
-    ) : d.active ? (
+    ) : isLive ? (
       <Text color="green" bold>
         {d.frame} {state}
       </Text>

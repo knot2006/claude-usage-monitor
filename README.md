@@ -12,7 +12,7 @@ A Claude Code mod that shows your plan usage and session stats.
 - **Subagents**: what each one is doing, its type, model, running time, tokens, estimated cost and context fill. One that ends shows as done for 20 seconds.
 - **Pace**: average burn rate of each limit window so far; the capsule warns `⚠ out 3:40 PM` when you'd run out before the reset.
 - **Last 7 days**: how much of the weekly limit was used each day (each rise of the 7-day figure counts toward the day it was seen); in the desktop app, point at a day for its output tokens and cache hit. Kept across sessions (30 days stored).
-- **Active count**: `N active` counts this chat while it works plus running subagents.
+- **Active count**: `1 active · 2 sub` is this chat working with two subagents running; `idle · 2 sub` is the subagents still going after its reply ended.
 - **Animation**: gauges move from the old figure to the new one when it changes, and hold still otherwise. Your system's reduced-motion setting turns this off. The terminal has no graphics, so it gets text gauges.
 - **Update notice**: a banner in the pane when a newer version is out, with an Update button that runs `claude plugin update` (restart Claude Code afterwards).
 - **Context fill** is measured against the size Claude Code auto-compacts at (e.g. 400k), not the model's full window (1M), when the two differ.

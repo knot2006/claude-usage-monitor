@@ -297,13 +297,13 @@ export const register: Register = (on, options) => {
     const ui: Ui = e.surface === 'terminal' ? { ...$.ui.resolve(e), Svg: undefined } : $.ui.resolve(e)
     const { Box } = ui
     await read($, tick)
-    const running = (await read($, team)).filter(t => t.state === 'running').length
     const drawn = capsule(ui, {
       now: await $.clock.now(),
       u,
       s: await read($, speed),
       glides: await read($, glides),
-      active: (e.props.isWorking ? 1 : 0) + running,
+      isWorking: e.props.isWorking,
+      subs: (await read($, team)).filter(t => t.state === 'running').length,
       // Read on the terminal alone: elsewhere it would redraw the capsule three times a second for nothing.
       frame: e.surface === 'terminal' ? (SPIN[(await read($, spin)) % SPIN.length] ?? '●') : '●',
       release: await read($, release),

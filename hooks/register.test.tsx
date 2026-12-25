@@ -522,6 +522,13 @@ test('running subagents show in the pane and count in the capsule', async ($, on
     expect(await text(/^Explore/)).toBe('Explore, haiku-5-5')
     expect(await text(/^41k/)).toBe('41k tokens · $0.12')
     await ui.unmount()
+    for (const [isWorking, count] of [[true, '1 active · 1 sub'], [false, 'idle · 1 sub']] as const) {
+      const props = { hasSurvey: false, isCollapsed: false, isWorking, maxRows: 4, bodyColumns: 140 }
+      const band = await $.ui.mount({ plugin: 'usage-monitor', surface, component: 'AbovePrompt', props } as never)
+      expect((await band.find({ key: 'capsule' }))?.text).toContain(count)
+      if (surface === 'desktop') expect((await band.find({ type: 'Svg' }))?.props).toMatchObject({ alt: 'Working' })
+      await band.unmount()
+    }
   }
   world.agents = [{ ...(world.agents[0] as object), status: 'completed', taskStatus: 'completed' }]
   await world.clock.advance(5_000)
