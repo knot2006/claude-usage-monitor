@@ -580,6 +580,8 @@ test('update notice: nothing newer, no notice; switched off, no request', async 
   await world.clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ key: 'update' })).toBeUndefined()
+  await ui.press({ key: 'details' })
+  expect((await ui.find({ type: 'Text', text: /^Plugin version/ }))?.text).toBe('Plugin version 0.2.0')
   await ui.unmount()
   expect(world.fetched.length).toBe(1)
 })
@@ -591,6 +593,8 @@ test('update notice: off', { options: { checkForUpdates: false } }, async ($, on
   expect(world.fetched).toEqual([])
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ key: 'update' })).toBeUndefined()
+  await ui.press({ key: 'details' })
+  expect((await ui.find({ type: 'Text', text: /^Plugin version/ }))?.text).toBe('Plugin version 0.2.0')
   await ui.unmount()
 })
 

@@ -542,6 +542,7 @@ export const pane = ({ Box, Text, Button, Svg }: Ui, d: PaneData, act: PaneActio
             cacheTag([m]),
           ]),
         )}
+        {d.release.mine && note(`Plugin version ${d.release.mine}`)}
       </Box>
     )
   }

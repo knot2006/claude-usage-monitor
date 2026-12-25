@@ -106,6 +106,8 @@ const followTeam = async ($: EngineInterface) => {
   if (JSON.stringify(next) !== JSON.stringify(prev)) await update($, team, () => next)
 }
 
+const ownVersion = async ($: EngineInterface) => versionIn(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`))
+
 // Whether a newer version is out. All sessions share one question a day: whoever claims the 'release' key
 // asks GitHub, for the public plugin.json and with nothing about the person in the request. The claim
 // itself lasts an hour; only an answer settles the day, so a session that ends mid-question or is
@@ -113,7 +115,7 @@ const followTeam = async ($: EngineInterface) => {
 type Asked = { at: number; latest?: string }
 const checkRelease = async ($: EngineInterface) => {
   if (!(await $.session.surfaces()).length) return // a `-p` run shows no notice
-  const mine = versionIn(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`))
+  const mine = await ownVersion($)
   if (!mine) return
   const now = await $.clock.now()
   let isMyTurn = false
@@ -262,8 +264,10 @@ export const register: Register = (on, options) => {
       .then(async f => (setFormat(f), await update($, tick, n => n + 1)))
       .catch(() => {})
     const isAsking = options.checkForUpdates !== false
-    if (!isAsking) await update($, release, () => ({ phase: 'idle' as const }))
-    else void checkRelease($).catch(() => {})
+    if (!isAsking) {
+      const mine = await ownVersion($).catch(() => undefined)
+      await update($, release, () => ({ mine, phase: 'idle' as const }))
+    } else void checkRelease($).catch(() => {})
     $.clock.every(REFRESH_MS, () => void refresh($).catch(() => {}))
     $.clock.every(TEAM_MS, () => void followTeam($).catch(() => {}))
     // The question itself goes out once a day; this is for a session that stays open longer.
